@@ -528,21 +528,12 @@ function InstrumentWriter.write_all(song, plan, report, options, usage)
   local variant_phrases = {}
 
   for number = 1, song.instrument_count do
-    -- TEST: one undo step per instrument. The forced yield closes the previous undo step, the hold keeps the
-    -- instrument in a single idle call (the UI is busy while one instrument is written).
-    ProcessSlicer.step(('Instrument %02d'):format(number), true)
-    rns:describe_undo(('Import AHX Instrument %02d'):format(number))
-    ProcessSlicer.hold(true)
     if number > #rns.instruments then
       rns:insert_instrument_at(number)
     end
     variant_phrases[number] =
       InstrumentWriter.write(rns.instruments[number], song, number, plan, usage[number], report, options)
-    ProcessSlicer.hold(false)
   end
-  -- Close the last instrument's undo step before the patterns are written.
-  ProcessSlicer.step(nil, true)
-  rns:describe_undo('Import AHX Patterns')
   return variant_phrases
 end
 
