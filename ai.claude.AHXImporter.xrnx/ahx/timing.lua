@@ -9,9 +9,18 @@
 --
 -- A target BPM (import option) keeps all of these and only changes the BPM: the song and the instrument modulation get
 -- faster or slower together, the pitch stays. Everything that depends on real time uses `Timing.frames_per_second`.
+--
+-- When the used speeds have no common multiple in range (at 1× the phrase LPB is at most 93 because of the minimum
+-- BPM), frames stay exact and rows are approximated. The phrase LPB is then chosen by the rows that are really played,
+-- so a rare speed does not detune the main speed (pink - inside: one F07 row, F05 everywhere; a fixed phrase LPB of 24
+-- played F05 at 4.8 and F0A at 12 frames, phrase LPB 30 plays them exactly and only F07 at 7.5 frames).
+
+local Sequence = require('ahx.sequence')
 
 local Timing = {}
 
+-- Candidates this close (in frames summed over all played rows) to the smallest error count as equally good.
+local TOLERATED_ERROR_FRAMES = 1
 local PREFERRED_PHRASE_LPB = 24
 local MAX_PHRASE_LPB = 256
 local MIN_BPM = 32
@@ -57,7 +66,103 @@ local function used_speeds(song)
   return speeds
 end
 
----Chooses BPM and phrase LPB so that every used speed gets an integer song LPB.
+---Rounded song LPB for a speed.
+---@param phrase_lpb integer
+---@param speed integer
+---@param lines_per_row integer
+---@return integer
+local function rounded_song_lpb(phrase_lpb, speed, lines_per_row)
+  return math.max(1, math.min(255, math.floor(phrase_lpb * lines_per_row / speed + 0.5)))
+end
+
+---Counts the rows the main song plays per speed (the last Fxx of a row wins, like in the replayer).
+---@param song AhxSong
+---@return table<integer, integer> rows by speed
+local function played_rows_by_speed(song)
+  local rows = {}
+  local speed = INITIAL_SPEED
+  for _, segment in ipairs(Sequence.build(song, 0).segments) do
+    local position = song.positions[segment.position]
+    for row = segment.first_row, segment.last_row do
+      for channel = 0, 3 do
+        local step = song.tracks[position.track[channel]][row]
+        if step.fx == 0xf and step.fx_param > 0 then
+          speed = step.fx_param
+        end
+      end
+      rows[speed] = (rows[speed] or 0) + 1
+    end
+  end
+  return rows
+end
+
+---Timing error of a phrase LPB over the played rows (at 1× pattern resolution; a higher one only rounds finer).
+---@param phrase_lpb integer
+---@param rows table<integer, integer> rows by speed
+---@return number error_frames sum of the absolute row length errors
+---@return integer inexact_rows rows that do not get their exact length
+local function timing_error(phrase_lpb, rows)
+  local error_frames = 0
+  local inexact_rows = 0
+  for speed, count in pairs(rows) do
+    local frames = phrase_lpb / rounded_song_lpb(phrase_lpb, speed, 1)
+    if frames ~= speed then
+      error_frames = error_frames + math.abs(frames - speed) * count
+      inexact_rows = inexact_rows + count
+    end
+  end
+  return error_frames, inexact_rows
+end
+
+---Chooses the phrase LPB for speeds without a common multiple in range: the smallest timing error first; among
+---candidates within the tolerance the fewest inexact rows, then an integer BPM, then the phrase LPB closest to the
+---preferred one.
+---@param song AhxSong
+---@return AhxTimingPlan
+local function approximated_plan(song)
+  local multiplier = song.speed_multiplier
+  local rows = played_rows_by_speed(song)
+
+  local candidates = {}
+  local smallest_error = math.huge
+  for phrase_lpb = 1, MAX_PHRASE_LPB do
+    local bpm = 3000 * multiplier / phrase_lpb
+    if bpm >= MIN_BPM and bpm <= MAX_BPM then
+      local error_frames, inexact_rows = timing_error(phrase_lpb, rows)
+      smallest_error = math.min(smallest_error, error_frames)
+      candidates[#candidates + 1] = {
+        phrase_lpb = phrase_lpb,
+        bpm = bpm,
+        error_frames = error_frames,
+        inexact_rows = inexact_rows,
+        score = (bpm == math.floor(bpm) and 0 or 1000) + math.abs(phrase_lpb - PREFERRED_PHRASE_LPB),
+      }
+    end
+  end
+
+  local best = nil
+  for _, candidate in ipairs(candidates) do
+    if candidate.error_frames <= smallest_error + TOLERATED_ERROR_FRAMES then
+      if
+        not best
+        or candidate.inexact_rows < best.inexact_rows
+        or (candidate.inexact_rows == best.inexact_rows and candidate.score < best.score)
+      then
+        best = candidate
+      end
+    end
+  end
+
+  -- ASSUMPTION: transport.bpm accepts fractional values (only used when no integer BPM fits).
+  return {
+    bpm = best.bpm,
+    phrase_lpb = best.phrase_lpb,
+    speed_multiplier = multiplier,
+    exact = best.inexact_rows == 0,
+  }
+end
+
+---Chooses BPM and phrase LPB so that every used speed gets an integer song LPB (or the best approximation).
 ---@param song AhxSong
 ---@return AhxTimingPlan
 function Timing.plan(song)
@@ -85,13 +190,7 @@ function Timing.plan(song)
   end
 
   if not best then
-    -- The speeds have no common multiple in range: frames stay exact, rows of unusual speeds are approximated.
-    return {
-      bpm = 3000 * multiplier / PREFERRED_PHRASE_LPB,
-      phrase_lpb = PREFERRED_PHRASE_LPB,
-      speed_multiplier = multiplier,
-      exact = false,
-    }
+    return approximated_plan(song)
   end
 
   -- ASSUMPTION: transport.bpm accepts fractional values (only used when no integer BPM fits).
@@ -132,7 +231,7 @@ end
 function Timing.for_speed(plan, speed, lines_per_row)
   lines_per_row = lines_per_row or 1
   local lpb = plan.phrase_lpb * lines_per_row / speed
-  local rounded_lpb = math.max(1, math.min(255, math.floor(lpb + 0.5)))
+  local rounded_lpb = rounded_song_lpb(plan.phrase_lpb, speed, lines_per_row)
   local tpl = speed / lines_per_row
   local rounded_tpl = math.max(1, math.min(MAX_TPL, math.floor(tpl + 0.5)))
   return rounded_lpb, rounded_tpl, rounded_lpb == lpb and rounded_tpl == tpl

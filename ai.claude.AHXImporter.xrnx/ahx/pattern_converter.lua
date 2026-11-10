@@ -156,8 +156,10 @@ function PatternConverter:convert_step(channel, step, transpose, next_instrument
     note = math.max(0, math.min(119, step.note + transpose + NOTE_OFFSET))
   end
 
-  -- The row's speed is already set by `convert` (the replayer runs all steps of a row before its frames).
-  if fx == 0xf and param > 0 then
+  -- The row's speed is already set by `convert` (the replayer runs all steps of a row before its frames). With several
+  -- speed commands on a row only the one that counts is written, so the result does not depend on how Renoise resolves
+  -- concurrent ZL/ZK commands (pink - inside: F05 on channel 1, F02 on channel 3).
+  if channel == self.speed_channel then
     self:add_tempo(cell, param)
   end
 
@@ -516,11 +518,13 @@ function PatternConverter:convert(segment, segment_index)
     local line = (row - segment.first_row) * self.lines_per_row + 1
     -- The replayer processes the steps of all four voices before the frames of the row, so a speed command in any
     -- channel already applies to the frame timing (note delay, note cut, hard cut, slides) of all channels of this
-    -- row (mobby - good day: swing via F05/F0A on AHX 2, hard cut bass on AHX 1).
+    -- row (mobby - good day: swing via F05/F0A on AHX 2, hard cut bass on AHX 1). The last voice's command wins.
+    self.speed_channel = nil
     for channel = 1, 4 do
       local step = song.tracks[position.track[channel - 1]][row]
       if step.fx == 0xf and step.fx_param > 0 then
         self.tempo = step.fx_param
+        self.speed_channel = channel
       end
     end
 
