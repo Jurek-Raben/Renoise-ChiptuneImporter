@@ -41,6 +41,17 @@ function M.cancel()
   end
 end
 
+-- While held, `step` does not yield (except when forced), so the work in between stays in one idle call.
+local held = false
+
+---Holds or releases yielding. Renoise closes an undo step whenever the tool returns to the idle loop, so a held
+---section becomes a single undo step (at the cost of a busy UI while it runs).
+---ASSUMPTION: Renoise creates one undo step per idle call of the tool (named by the last `describe_undo`).
+---@param hold boolean
+function M.hold(hold)
+  held = hold
+end
+
 ---Yields to Renoise when the time slice is used up. Raises M.CANCELLED when the user cancelled.
 ---@param status string|nil progress text shown in the dialog
 ---@param force boolean|nil always yield, e.g. after a single long API call such as loading an instrument
@@ -54,7 +65,7 @@ function M.step(status, force)
   end
   task.steps = task.steps + 1
   local elapsed_ms = (os.clock() - task.slice_start) * clock_ms_per_unit
-  if force or elapsed_ms >= SLICE_MS or task.steps >= MAX_STEPS_PER_SLICE then
+  if force or (not held and (elapsed_ms >= SLICE_MS or task.steps >= MAX_STEPS_PER_SLICE)) then
     coroutine.yield()
   end
   if task.cancelled then
@@ -131,6 +142,7 @@ function M.run(title, cancellable, fn, on_done, ...)
     idle:remove_notifier(task.on_idle)
     close_progress(task)
     current = nil
+    held = false
     on_done(ok, result)
   end
 
