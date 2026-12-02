@@ -3,4 +3,5 @@ build
 .vscode
 target
 .idea
-ai.claude.AHXImporter.xrnx/preferences.xml
+ai.claude.AmigaChiptuneImporter.xrnx/preferences.xml
+.claude/

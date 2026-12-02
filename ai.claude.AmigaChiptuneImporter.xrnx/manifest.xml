@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<RenoiseScriptingTool doc_version="0">
+  <ApiVersion>6.2</ApiVersion>
+  <Id>ai.claude.AmigaChiptuneImporter</Id>
+  <Version>0.4.4</Version>
+  <Author>Jurek Raben</Author>
+  <Name>Amiga Chiptune Importer</Name>
+  <Category>Import</Category>
+  <Description>Imports AHX/THX, Future Composer 1.0-1.4, Delta Music 2, SoundMon and SidMon 1 chiptune songs: waveforms become samples, instrument modulation becomes phrases, tracks become patterns.</Description>
+  <Platform>Windows, Mac, Linux</Platform>
+</RenoiseScriptingTool>
