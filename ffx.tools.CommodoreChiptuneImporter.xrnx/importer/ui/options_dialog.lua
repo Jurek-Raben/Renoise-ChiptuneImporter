@@ -272,10 +272,11 @@ function OptionsDialog.show(info, on_import, on_cancel)
     song_section = Widgets.section(vb, 'Song', song_items, sections)
   end
 
+  local header_view, header = Widgets.header(vb, info.title, info.subtitle)
   local content = vb:column {
     margin = Widgets.MARGIN,
     spacing = Widgets.SPACING,
-    Widgets.header(vb, info.title, info.subtitle),
+    header_view,
     song_section,
     Widgets.section(vb, 'Samples', {
       Widgets.labeled(
@@ -543,6 +544,7 @@ function OptionsDialog.show(info, on_import, on_cancel)
   -- ASSUMPTION: the width of the content column set here lasts until the dialog is shown.
   local width = Widgets.equalize_sections(sections)
   footer.width = width
+  Widgets.wrap_header(vb, header, width)
   content.width = width + 2 * Widgets.MARGIN
   close = Widgets.show_dialog('Import Options', content, { ['return'] = import, esc = cancel }, on_cancel)
 end

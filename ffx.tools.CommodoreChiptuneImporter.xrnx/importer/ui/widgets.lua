@@ -30,19 +30,60 @@ function Widgets.basename(path)
   return path:match('([^/\\]+)$') or path
 end
 
----Big title with an optional muted subtitle.
+-- ASSUMPTION: the normal dialog font takes at most about 6.5 px per character (a text view does not wrap by itself
+-- and its rendered width is not exposed, so wrapped lines are estimated from the character count).
+local TEXT_PX_PER_CHAR = 6.5
+
+---Splits a text into lines of at most `width` pixels (estimated), breaking at spaces.
+---@param text string
+---@param width integer
+---@return string[]
+function Widgets.wrap_lines(text, width)
+  local max_chars = math.max(1, math.floor(width / TEXT_PX_PER_CHAR))
+  local lines = {}
+  local line = ''
+  for word in text:gmatch('%S+') do
+    if line == '' then
+      line = word
+    elseif #line + 1 + #word <= max_chars then
+      line = line .. ' ' .. word
+    else
+      lines[#lines + 1] = line
+      line = word
+    end
+  end
+  if line ~= '' then
+    lines[#lines + 1] = line
+  end
+  return lines
+end
+
+---Big title with an optional muted subtitle. The subtitle is added by `Widgets.wrap_header` once the dialog width
+---is known, so it wraps instead of widening or overflowing the dialog.
 ---@param vb renoise.ViewBuilder
 ---@param title string
 ---@param subtitle string|nil
+---@return renoise.Views.Column
+---@return table header for `Widgets.wrap_header`
 function Widgets.header(vb, title, subtitle)
   local column = vb:column {
     spacing = 2,
     vb:text { text = title, font = 'big', style = 'strong' },
   }
-  if subtitle then
-    column:add_child(vb:text { text = subtitle, style = 'disabled' })
+  return column, { column = column, subtitle = subtitle }
+end
+
+---Adds the header's subtitle, wrapped to `width` pixels.
+---@param vb renoise.ViewBuilder
+---@param header table from `Widgets.header`
+---@param width integer
+function Widgets.wrap_header(vb, header, width)
+  if not header.subtitle then
+    return
   end
-  return column
+  for _, line in ipairs(Widgets.wrap_lines(header.subtitle, width)) do
+    header.column:add_child(vb:text { text = line, style = 'disabled', width = width })
+  end
 end
 
 local SECTION_MARGIN = 6
