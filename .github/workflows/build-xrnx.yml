@@ -1,5 +1,5 @@
 # Builds the Renoise tool package (.xrnx) on every push/merge to main.
-# The package is a zip of the *contents* of ai.claude.AHXImporter.xrnx/ (manifest.xml at the zip root).
+# The package is a zip of the *contents* of ffx.tools.CommodoreChiptuneImporter.xrnx/ (manifest.xml at the zip root).
 # It is uploaded as a workflow artifact and attached to a GitHub release named after the manifest version.
 
 name: Build xrnx
@@ -17,7 +17,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      TOOL_DIR: ai.claude.AHXImporter.xrnx
+      TOOL_DIR: ffx.tools.CommodoreChiptuneImporter.xrnx
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,7 +44,7 @@ jobs:
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$TOOL_DIR/manifest.xml")
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "file=${id}_v${version}.xrnx" >> "$GITHUB_OUTPUT"
+          echo "file=${id}.xrnx" >> "$GITHUB_OUTPUT"
 
       - name: Package xrnx
         run: |
@@ -55,7 +55,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.meta.outputs.id }}_v${{ steps.meta.outputs.version }}
+          name: ${{ steps.meta.outputs.id }}
           path: dist/${{ steps.meta.outputs.file }}
 
       - name: Publish release
@@ -68,5 +68,5 @@ jobs:
             # Same manifest version: replace the package of the existing release.
             gh release upload "$TAG" "$FILE" --clobber
           else
-            gh release create "$TAG" "$FILE" --target "$GITHUB_SHA" --title "AHX Importer $TAG" --generate-notes
+            gh release create "$TAG" "$FILE" --target "$GITHUB_SHA" --title "Commodore Chiptune Importer $TAG" --generate-notes
           fi

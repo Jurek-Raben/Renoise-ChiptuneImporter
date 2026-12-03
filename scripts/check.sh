@@ -7,7 +7,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 
-FILES=$(find ai.claude.AHXImporter.xrnx -name '*.lua' | sort)
+FILES=$(find ffx.tools.CommodoreChiptuneImporter.xrnx -name '*.lua' | sort)
 STATUS=0
 
 for file in $FILES; do

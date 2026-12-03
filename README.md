@@ -1,0 +1,73 @@
+# Commodore Chiptune Importer
+
+A [Renoise](https://www.renoise.com) tool that imports Commodore chiptune songs as editable Renoise songs. Waveforms
+become samples, instrument modulation becomes instrument phrases, and tracks become patterns. The result is a regular
+Renoise song with no plugins, which you can edit, remix and play live.
+
+## Supported formats
+
+| Format                         | Platform | File extensions                                  |
+| ------------------------------ | -------- | ------------------------------------------------ |
+| AHX / THX (revisions 0 and 1)  | Amiga    | `.ahx`, `.thx`                                   |
+| Future Composer 1.0–1.4        | Amiga    | `.fc`, `.fc13`, `.fc14`, `.fc3`, `.fc4`, `.smod` |
+| Delta Music 2                  | Amiga    | `.dm2`                                           |
+| SoundMon (BP SoundMon 1, 2, 3) | Amiga    | `.bp`, `.bp2`, `.bp3`                            |
+| SidMon 1                       | Amiga    | `.sd1`, `.sid1`                                  |
+| SID (PSID / RSID)              | C64      | `.sid`, `.psid`                                  |
+
+The format is recognized from the file content, not from the extension.
+
+## Requirements
+
+- Renoise 3.5 or newer (Lua API 6.2)
+- Windows, macOS or Linux
+
+## Installation
+
+1. Download `ffx.tools.CommodoreChiptuneImporter.xrnx` from the
+   [latest release](https://github.com/Jurek-Raben/Renoise-CommodoreChiptuneImporter/releases/latest).
+2. Drag the file onto the Renoise window, or double-click it.
+
+## Usage
+
+- **Menu:** _File → Import AHX Song…_, _Import Future Composer Song…_, _Import Delta Music 2 Song…_,
+  _Import SoundMon Song…_, _Import SidMon 1 Song…_ or _Import C64 SID Song…_
+- **Drag and drop:** drop a supported file onto Renoise, or open it from the Renoise disk browser.
+
+Every import opens an options dialog first and then creates a **new song**. Renoise asks whether to save the current
+one. A progress dialog shows the import, and you can cancel it.
+
+### Import options
+
+The dialog starts with your saved options. _Import_ uses the current choice, and _Save_ stores it as the default.
+
+- **Song:** target BPM (the pitch stays and the whole song gets faster or slower). C64 SID files add:
+  - **Subtune:** files with several songs import one at a time.
+  - **Row length:** the detected number of frames per pattern row. Correct it if the notes do not sit on the rows.
+- **Samples:**
+  - **Interpolation:** None / Linear / Cubic / Sinc.
+  - **Oversample:** Renoise's oversampling for the samples.
+  - **Bit depth:** 8 / 16 / 32 bit.
+  - **Sample rate:** 1× / 2× / 4×.
+  - **Tuning:** Amiga PAL, or 440 Hz to play along with other instruments.
+  - **Rendering:**
+    - _Original_: hard and aliased, like Paula.
+    - _Smoothed_.
+    - _Band-limited_, with an adjustable roll-off.
+- **Instruments:**
+  - **PWM crossfade:** smooths fast sample switches.
+  - **Filter resonance:** for filter sweeps that the Renoise filter plays.
+  - **Fill notes:** fills the free phrase slots of every instrument with playable notes, so the instruments can be
+    played live.
+- **Patterns:** pattern resolution (Auto / 1× / 2× / 4× lines per row).
+
+## Credits
+
+- **AHX:** replayer by Dexter/Abyss, after the JavaScript port by bryc, improved by ffx
+- **Future Composer, Delta Music 2, SoundMon, SidMon 1:** after the players of Flod JS 2.1 by Christian Corti
+  (Neoart), improved by ffx
+- **C64 SID:** the 6502 emulation and the envelope after jsSID by Hermit (Mihaly Horvath), bugfixed by ffx
+
+## License
+
+[MIT](LICENSE) © 2026 Jurek Raben
