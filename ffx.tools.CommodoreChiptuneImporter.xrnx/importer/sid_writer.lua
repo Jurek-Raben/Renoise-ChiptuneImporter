@@ -25,6 +25,8 @@ local MAX_NOTE_FRAMES = 511
 -- Most distinct waveforms (with pulse widths) of one instrument; fine tune and note start copies come on top.
 local MAX_WAVES = 96
 local MAX_PHRASES = PhraseSet.MAX_PHRASES
+-- Renoise holds at most 255 instruments.
+local MAX_INSTRUMENTS = 255
 -- Rows per pattern.
 SidWriter.PATTERN_ROWS = 64
 
@@ -100,6 +102,105 @@ local function starts_with(longer, shorter)
   return true
 end
 
+---Fills a Renoise instrument with the samples and phrases of note recordings (one phrase each).
+---@param target renoise.Instrument
+---@param name string
+---@param number integer 1-based instrument number
+---@param entries table[] { frames, uses, ... } at most MAX_PHRASES; gets simulation, state_view, trigger_note
+---@param plan AhxTimingPlan
+---@param report fun(name: string)
+---@param options AhxImportOptions
+---@param instrument_options AhxImportOptions
+---@return table<string, integer> phrase index by entry index (as string)
+local function build_instrument(target, name, number, entries, plan, report, options, instrument_options)
+  -- The states of all recordings together, then one view per recording.
+  local all_frames, offsets = {}, {}
+  for index, entry in ipairs(entries) do
+    offsets[index] = #all_frames
+    for _, frame in ipairs(entry.frames) do
+      all_frames[#all_frames + 1] = frame
+    end
+  end
+  local state_set, thinned = PaulaWriter.collect_states(all_frames, MAX_WAVES, function(frame, index)
+    if frame.state == 'noise' then
+      return PaulaWriter.noise_state('noise', SidWaves.noise())
+    end
+    local state = PaulaWriter.wave_state(index, SidWaves.cycle(frame.state))
+    state.key = frame.state
+    return state
+  end)
+  if thinned then
+    report('waveforms thinned out (more than 96 different waveforms in one instrument)')
+  end
+
+  local variants = {}
+  for index, entry in ipairs(entries) do
+    local frame_states = {}
+    for frame_index = 1, #entry.frames do
+      frame_states[frame_index] = state_set.frame_states[offsets[index] + frame_index]
+    end
+    -- The last frame holds: a two-line loop when audible, a note-off when silent (see `PhraseBuilder`).
+    entry.simulation = { frames = entry.frames, loop_start = #entry.frames, loop_end = #entry.frames }
+    entry.state_view = { states = state_set.states, frame_states = frame_states }
+    local first_pitch = entry.frames[1].pitch
+    for _, frame in ipairs(entry.frames) do
+      if frame.state then
+        first_pitch = frame.pitch
+        break
+      end
+    end
+    entry.trigger_note = math.max(0, math.min(119, math.floor(first_pitch + 0.5)))
+    variants[index] = { key = tostring(index), note = entry.trigger_note, uses = entry.uses, entry = entry }
+  end
+
+  return PaulaWriter.fill(target, {
+    name = name,
+    number = number,
+    state_set = state_set,
+    usage = { notes = {}, variants = variants, square_offsets = {}, center_note = 48 },
+    variant_count = #variants,
+    plan = plan,
+    frames_per_second = Timing.frames_per_second(plan),
+    report = report,
+    options = instrument_options,
+    build_plain = function()
+      error('SID instruments have no plain phrases')
+    end,
+    build_variant = function(variant, fine_steps)
+      local entry = variant.entry
+      return PaulaWriter.phrase(
+        entry.simulation,
+        entry.state_view,
+        entry.trigger_note,
+        Timing.frames_per_second(plan),
+        fine_steps,
+        options.tuning,
+        nil,
+        function(frame)
+          return frame.pitch
+        end
+      )
+    end,
+    describe = function(state)
+      if state.id == 'noise' then
+        return 'Noise'
+      end
+      local waves = tonumber(state.key:sub(1, 2), 16)
+      local names = {}
+      if bit.band(waves, 0x10) ~= 0 then
+        names[#names + 1] = 'Tri'
+      end
+      if bit.band(waves, 0x20) ~= 0 then
+        names[#names + 1] = 'Saw'
+      end
+      if bit.band(waves, 0x40) ~= 0 then
+        names[#names + 1] = ('Pulse %d'):format(tonumber(state.key:sub(4)))
+      end
+      return table.concat(names, '+')
+    end,
+  })
+end
+
 ---Writes the instruments of a recording into the current song.
 ---@param recording SidRecording
 ---@param plan AhxTimingPlan
@@ -151,153 +252,82 @@ function SidWriter.write_instruments(recording, plan, report, options)
       end
       if shared then
         shared.uses = shared.uses + 1
+        shared.first = math.min(shared.first, entry.note.start)
         entry.shared = shared
       else
         entry.uses = 1
+        entry.first = entry.note.start
         kept[#kept + 1] = entry
         by_key[key] = entry
       end
     end
-    -- The most used recordings keep a phrase of their own.
+    -- An instrument with more distinct notes than phrases is split into several Renoise instruments (parts) of up to
+    -- MAX_PHRASES phrases each, in the order the notes first play, so every note keeps its own pitch (a note that
+    -- played another note's phrase sounded at that note's pitch: rob hubbard - commando, the bass from pattern 3).
     table.sort(kept, function(a, b)
-      if a.uses ~= b.uses then
-        return a.uses > b.uses
-      end
-      return a.note.start < b.note.start
+      return a.first < b.first
     end)
-    local dropped = 0
-    while #kept > MAX_PHRASES do
-      kept[#kept] = nil
-      dropped = dropped + 1
+    local parts = {}
+    for index, entry in ipairs(kept) do
+      local part = math.floor((index - 1) / MAX_PHRASES) + 1
+      parts[part] = parts[part] or {}
+      table.insert(parts[part], entry)
     end
-    if dropped > 0 then
-      report('notes beyond the phrase limit (play the most used phrase of their instrument)')
+    if #parts > 1 then
+      Util.log('SID instrument %s: %d notes split into %d instruments', instrument_key, #kept, #parts)
     end
 
-    local audible = false
+    for part_index, part in ipairs(parts) do
+      local audible = false
+      for _, entry in ipairs(part) do
+        for _, frame in ipairs(entry.frames) do
+          audible = audible or frame.volume > 0
+        end
+      end
+
+      if not audible then
+        -- Silent notes are left out of the patterns.
+        for _, entry in ipairs(part) do
+          entry.silent = true
+        end
+        Util.log('SID instrument %s: silent, left out', instrument_key)
+      elseif number >= MAX_INSTRUMENTS then
+        -- No instrument left: the notes of this part play a phrase of an earlier part (see below).
+        report('notes beyond the instrument limit (play a phrase of the same instrument)')
+      else
+        number = number + 1
+        if number > #rns.instruments then
+          rns:insert_instrument_at(number)
+        end
+        local target = rns.instruments[number]
+        local name = ('SID %02d %s'):format(number, instrument_key:sub(1, 4))
+        if #parts > 1 then
+          name = ('%s (%d/%d)'):format(name, part_index, #parts)
+        end
+        target:clear()
+        target.name = name
+        target.volume = math.db2lin(PhraseSet.INSTRUMENT_VOLUME_DB)
+        local variant_index = build_instrument(target, name, number, part, plan, report, options, instrument_options)
+        for index, entry in ipairs(part) do
+          entry.target = { instrument = number, phrase = variant_index[tostring(index)], note = entry.trigger_note }
+        end
+      end
+    end
+
+    -- What every note plays: its own phrase, else (instrument limit) a phrase of the same pitch, else the first one.
+    local by_note, first_target = {}, nil
     for _, entry in ipairs(kept) do
-      for _, frame in ipairs(entry.frames) do
-        audible = audible or frame.volume > 0
+      if entry.target then
+        first_target = first_target or entry.target
+        by_note[entry.trigger_note] = by_note[entry.trigger_note] or entry.target
       end
     end
-
-    if audible then
-      number = number + 1
-      if number > #rns.instruments then
-        rns:insert_instrument_at(number)
+    for _, entry in ipairs(recordings) do
+      local own = entry.shared or entry
+      local target = own.target or (own.trigger_note and by_note[own.trigger_note]) or first_target
+      if target and not own.silent then
+        played[entry.note] = target
       end
-      local target = rns.instruments[number]
-      local name = ('SID %02d %s'):format(number, instrument_key:sub(1, 4))
-      target:clear()
-      target.name = name
-      target.volume = math.db2lin(PhraseSet.INSTRUMENT_VOLUME_DB)
-
-      -- The states of all kept recordings together, then one view per recording.
-      local all_frames, offsets = {}, {}
-      for index, entry in ipairs(kept) do
-        offsets[index] = #all_frames
-        for _, frame in ipairs(entry.frames) do
-          all_frames[#all_frames + 1] = frame
-        end
-      end
-      local state_set, thinned = PaulaWriter.collect_states(all_frames, MAX_WAVES, function(frame, index)
-        if frame.state == 'noise' then
-          return PaulaWriter.noise_state('noise', SidWaves.noise())
-        end
-        local state = PaulaWriter.wave_state(index, SidWaves.cycle(frame.state))
-        state.key = frame.state
-        return state
-      end)
-      if thinned then
-        report('waveforms thinned out (more than 96 different waveforms in one instrument)')
-      end
-
-      local variants = {}
-      for index, entry in ipairs(kept) do
-        local frame_states = {}
-        for frame_index = 1, #entry.frames do
-          frame_states[frame_index] = state_set.frame_states[offsets[index] + frame_index]
-        end
-        -- The last frame holds: a two-line loop when audible, a note-off when silent (see `PhraseBuilder`).
-        entry.simulation = { frames = entry.frames, loop_start = #entry.frames, loop_end = #entry.frames }
-        entry.state_view = { states = state_set.states, frame_states = frame_states }
-        local first_pitch = entry.frames[1].pitch
-        for _, frame in ipairs(entry.frames) do
-          if frame.state then
-            first_pitch = frame.pitch
-            break
-          end
-        end
-        entry.trigger_note = math.max(0, math.min(119, math.floor(first_pitch + 0.5)))
-        variants[index] = { key = tostring(index), note = entry.trigger_note, uses = entry.uses, entry = entry }
-      end
-
-      local variant_index = PaulaWriter.fill(target, {
-        name = name,
-        number = number,
-        state_set = state_set,
-        usage = { notes = {}, variants = variants, square_offsets = {}, center_note = 48 },
-        variant_count = #variants,
-        plan = plan,
-        frames_per_second = Timing.frames_per_second(plan),
-        report = report,
-        options = instrument_options,
-        build_plain = function()
-          error('SID instruments have no plain phrases')
-        end,
-        build_variant = function(variant, fine_steps)
-          local entry = variant.entry
-          return PaulaWriter.phrase(
-            entry.simulation,
-            entry.state_view,
-            entry.trigger_note,
-            Timing.frames_per_second(plan),
-            fine_steps,
-            options.tuning,
-            nil,
-            function(frame)
-              return frame.pitch
-            end
-          )
-        end,
-        describe = function(state)
-          if state.id == 'noise' then
-            return 'Noise'
-          end
-          local waves = tonumber(state.key:sub(1, 2), 16)
-          local names = {}
-          if bit.band(waves, 0x10) ~= 0 then
-            names[#names + 1] = 'Tri'
-          end
-          if bit.band(waves, 0x20) ~= 0 then
-            names[#names + 1] = 'Saw'
-          end
-          if bit.band(waves, 0x40) ~= 0 then
-            names[#names + 1] = ('Pulse %d'):format(tonumber(state.key:sub(4)))
-          end
-          return table.concat(names, '+')
-        end,
-      })
-
-      local fallback = kept[1]
-      for _, entry in ipairs(recordings) do
-        local own = entry.shared or entry
-        local index = nil
-        for kept_index, candidate in ipairs(kept) do
-          if candidate == own then
-            index = kept_index
-            break
-          end
-        end
-        local playing = index and own or fallback
-        played[entry.note] = {
-          instrument = number,
-          phrase = variant_index[tostring(index or 1)],
-          note = playing.trigger_note,
-        }
-      end
-    else
-      Util.log('SID instrument %s: silent, left out', instrument_key)
     end
   end
   return played

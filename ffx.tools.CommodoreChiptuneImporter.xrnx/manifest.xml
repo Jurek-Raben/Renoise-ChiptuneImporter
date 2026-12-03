@@ -2,7 +2,7 @@
 <RenoiseScriptingTool doc_version="0">
   <ApiVersion>6.2</ApiVersion>
   <Id>ffx.tools.CommodoreChiptuneImporter</Id>
-  <Version>0.5</Version>
+  <Version>0.6</Version>
   <Author>Jurek Raben</Author>
   <Name>Commodore Chiptune Importer</Name>
   <Category>Import</Category>
