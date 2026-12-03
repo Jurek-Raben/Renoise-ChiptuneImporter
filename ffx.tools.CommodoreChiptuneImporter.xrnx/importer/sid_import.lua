@@ -210,6 +210,17 @@ function SidImport.build_song(song, file_name, options)
   local grid = SidImport.analyze(song, song.subsong)
   local row_frames = options.row_frames or grid.row_frames
   local offset = (options.grid_offset or grid.offset) % row_frames
+  -- The first pattern line is the first beat of a bar: empty rows before it are left out, an upbeat gets empty rows
+  -- before it so it ends where the first bar starts.
+  local phase, upbeat = SidGrid.bar_phase(recording, row_frames, offset)
+  if phase > 0 then
+    if upbeat then
+      offset = offset - (SidGrid.BAR_ROWS - phase) * row_frames
+    else
+      offset = offset + phase * row_frames
+    end
+    Util.log('SID: bars start on row %d of the grid (%s)', phase, upbeat and 'upbeat kept' or 'rows before left out')
+  end
   local plan = Timing.with_bpm(plan_of(row_frames, recording.frame_rate), options.target_bpm)
   rns.transport.bpm = plan.bpm
   Util.log('SID: rows of %d frames from frame %d (%g BPM)', row_frames, offset, plan.bpm)
