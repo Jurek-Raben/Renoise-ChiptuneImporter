@@ -63,10 +63,10 @@ The dialog starts with your saved options. _Import_ uses the current choice, and
 
 ## Credits
 
-- **AHX:** replayer by Dexter/Abyss, after the JavaScript port by bryc, improved by ffx
+- **AHX:** replayer by Dexter/Abyss, after the JavaScript port by bryc
 - **Future Composer, Delta Music 2, SoundMon, SidMon 1:** after the players of Flod JS 2.1 by Christian Corti
-  (Neoart), improved by ffx
-- **C64 SID:** the 6502 emulation and the envelope after jsSID by Hermit (Mihaly Horvath), bugfixed by ffx
+  (Neoart)
+- **C64 SID:** the 6502 emulation and the envelope after jsSID by Hermit (Mihaly Horvath)
 
 ## License
 

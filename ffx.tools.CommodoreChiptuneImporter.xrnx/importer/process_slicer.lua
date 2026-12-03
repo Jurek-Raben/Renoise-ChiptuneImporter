@@ -65,13 +65,19 @@ end
 ---@param task table
 local function show_progress(task)
   local vb = renoise.ViewBuilder()
-  task.status_view = vb:text { text = task.status, width = 360 }
+  local dialog_title = Util.TOOL_NAME .. ' - ' .. task.title
+  -- The dialog grows with its title, so a long title leaves the content (and a right-aligned button) narrower than
+  -- the dialog. Size the content to the title instead.
+  -- ASSUMPTION: the bold dialog title takes about 7 px per character plus ~40 px for the close button.
+  local content_width = math.max(360, #dialog_title * 7 + 40 - 16)
+  task.status_view = vb:text { text = task.status, width = content_width }
   local content = vb:column {
     margin = 8,
     spacing = 6,
     task.status_view,
     vb:horizontal_aligner {
       mode = 'right',
+      width = content_width,
       visible = task.cancellable,
       vb:button {
         text = 'Cancel',
@@ -82,7 +88,7 @@ local function show_progress(task)
       },
     },
   }
-  task.dialog = renoise.app():show_custom_dialog(Util.TOOL_NAME .. ' - ' .. task.title, content)
+  task.dialog = renoise.app():show_custom_dialog(dialog_title, content)
 end
 
 ---@param task table
