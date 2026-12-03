@@ -1,5 +1,5 @@
--- Amiga Chiptune Importer: imports AHX/THX (Dexter/Abyss), Future Composer 1.0..1.4, Delta Music 2, SoundMon and
--- SidMon 1 chiptune songs (Amiga) into Renoise.
+-- Commodore Chiptune Importer: imports AHX/THX (Dexter/Abyss), Future Composer 1.0..1.4, Delta Music 2, SoundMon and
+-- SidMon 1 chiptune songs (Amiga) and C64 SID songs into Renoise.
 
 -- @build:skip-start
 -- Makes Renoise reload the tool whenever one of its files changes (development only).
@@ -32,6 +32,11 @@ renoise.tool():add_menu_entry {
 renoise.tool():add_menu_entry {
   name = 'Main Menu:File:Import SidMon 1 Song...',
   invoke = Controller.start_sd1,
+}
+
+renoise.tool():add_menu_entry {
+  name = 'Main Menu:File:Import C64 SID Song...',
+  invoke = Controller.start_sid,
 }
 
 -- One hook for all formats: the controller recognizes the format by the file header.

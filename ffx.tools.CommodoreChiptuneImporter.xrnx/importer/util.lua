@@ -2,7 +2,7 @@
 
 local Util = {}
 
-Util.TOOL_NAME = 'Amiga Chiptune Importer'
+Util.TOOL_NAME = 'Commodore Chiptune Importer'
 
 ---Prints a formatted line to the Renoise scripting console.
 ---@param format string

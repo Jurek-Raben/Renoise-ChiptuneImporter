@@ -95,7 +95,7 @@ function PatternWriter.write(sequence, converter, plan, lines_per_row, initial_s
       pattern:clear()
       pattern.name = pattern_name(segment)
       pattern.number_of_lines = data.number_of_lines
-      for channel = 1, SongSetup.CHANNEL_COUNT do
+      for channel = 1, SongSetup.channel_count() do
         write_track(pattern:track(channel), data.channels[channel])
       end
       pattern_by_key[data.key] = pattern_index
@@ -111,7 +111,7 @@ function PatternWriter.write(sequence, converter, plan, lines_per_row, initial_s
     ProcessSlicer.step(('Pattern %d of %d'):format(index, #sequence.segments))
   end
 
-  for channel = 1, SongSetup.CHANNEL_COUNT do
+  for channel = 1, SongSetup.channel_count() do
     local track = rns.tracks[channel]
     track.visible_effect_columns = math.min(8, max_effect_columns)
     track.delay_column_visible = uses_delay

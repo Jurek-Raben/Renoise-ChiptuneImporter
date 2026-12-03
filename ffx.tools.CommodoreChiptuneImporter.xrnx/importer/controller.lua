@@ -1,6 +1,6 @@
--- Import workflow: pick or receive a file, parse it (AHX/THX, Future Composer, Delta Music 2, SoundMon or SidMon 1,
--- recognized by the header or the player code), ask for the import options, create a new song and build it sliced
--- with a progress dialog.
+-- Import workflow: pick or receive a file, parse it (AHX/THX, Future Composer, Delta Music 2, SoundMon, SidMon 1 or
+-- C64 SID, recognized by the header or the player code), ask for the import options, create a new song and build it
+-- sliced with a progress dialog.
 
 local NoteUsage = require('ahx.note_usage')
 local Parser = require('ahx.parser')
@@ -16,6 +16,7 @@ local BpImport = require('importer.bp_import')
 local Dm2Import = require('importer.dm2_import')
 local FcImport = require('importer.fc_import')
 local Sd1Import = require('importer.sd1_import')
+local SidImport = require('importer.sid_import')
 local InstrumentWriter = require('importer.instrument_writer')
 local PatternWriter = require('importer.pattern_writer')
 local ProcessSlicer = require('importer.process_slicer')
@@ -98,6 +99,7 @@ end
 ---@field build_song fun(song: table, file_name: string, options: AhxImportOptions): table
 ---@field song_name fun(song: table, file_name: string): string
 ---@field dialog_info fun(song: table, file_name: string): table
+---@field prepare (fun(song: table, done: fun(ok: boolean, failure: any)))|nil work before the options dialog
 
 ---@type ImportFormat
 local AHX_FORMAT = {
@@ -113,6 +115,15 @@ local AHX_FORMAT = {
       filter = true,
     }
   end,
+}
+
+---@type ImportFormat
+local SID_FORMAT = {
+  name = SidImport.NAME,
+  build_song = SidImport.build_song,
+  song_name = SidImport.song_name,
+  dialog_info = SidImport.dialog_info,
+  prepare = SidImport.prepare,
 }
 
 ---@type ImportFormat
@@ -208,7 +219,7 @@ local function read_file(file_name)
   return data
 end
 
----Imports an AHX, Future Composer, Delta Music 2, SoundMon or SidMon 1 file into a new song.
+---Imports an AHX, Future Composer, Delta Music 2, SoundMon, SidMon 1 or SID file into a new song.
 ---@param file_name string
 ---@return boolean success the file is a valid song and the import was started
 function Controller.import_file(file_name)
@@ -220,7 +231,10 @@ function Controller.import_file(file_name)
   local data, read_error = read_file(file_name)
   local format, song, parse_error = AHX_FORMAT, nil, read_error
   if data then
-    if FcParser.is_fc(data) then
+    if data:sub(1, 4) == 'PSID' or data:sub(1, 4) == 'RSID' then
+      format = SID_FORMAT
+      song, parse_error = SidImport.parse(data)
+    elseif FcParser.is_fc(data) then
       format = FC_FORMAT
       song, parse_error = FcParser.parse(data)
     elseif Dm2Replayer.is_dm2(data) then
@@ -242,9 +256,24 @@ function Controller.import_file(file_name)
     return false
   end
 
-  OptionsDialog.show(format.dialog_info(song, file_name), function(options)
-    Controller.build(format, song, file_name, options)
-  end)
+  local function show_options()
+    OptionsDialog.show(format.dialog_info(song, file_name), function(options)
+      Controller.build(format, song, file_name, options)
+    end)
+  end
+  if format.prepare then
+    format.prepare(song, function(ok, failure)
+      if ok then
+        show_options()
+      elseif failure == ProcessSlicer.CANCELLED then
+        renoise.app():show_status(('%s import cancelled'):format(format.name))
+      else
+        renoise.app():show_error(('%s import failed:\n%s'):format(format.name, tostring(failure)))
+      end
+    end)
+  else
+    show_options()
+  end
   return true
 end
 
@@ -303,12 +332,23 @@ function Controller.extensions()
   for _, extension in ipairs(Sd1Import.EXTENSIONS) do
     extensions[#extensions + 1] = extension
   end
+  for _, extension in ipairs(SidImport.EXTENSIONS) do
+    extensions[#extensions + 1] = extension
+  end
   return extensions
 end
 
 ---Asks for an AHX file and imports it.
 function Controller.start()
   local file_name = renoise.app():prompt_for_filename_to_read(AHX_EXTENSIONS, 'Import AHX Song')
+  if file_name ~= '' then
+    Controller.import_file(file_name)
+  end
+end
+
+---Asks for a C64 SID file and imports it.
+function Controller.start_sid()
+  local file_name = renoise.app():prompt_for_filename_to_read(SidImport.EXTENSIONS, 'Import SID Song')
   if file_name ~= '' then
     Controller.import_file(file_name)
   end

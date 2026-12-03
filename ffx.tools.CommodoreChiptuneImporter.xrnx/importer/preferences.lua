@@ -21,7 +21,7 @@ Preferences.DEFAULT_ROLL_OFF = 0.5
 Preferences.MAX_CROSSFADE_MS = 80
 Preferences.DEFAULT_CROSSFADE_MS = 10
 
-local document = renoise.Document.create('AmigaChiptuneImporterPreferences') {
+local document = renoise.Document.create('CommodoreChiptuneImporterPreferences') {
   -- Index into INTERPOLATIONS, equal to renoise.Sample.INTERPOLATE_* (1 = none).
   interpolation = 4,
   -- Renoise's sample option "Oversample" (band-limited playback of the interpolation).
@@ -67,6 +67,7 @@ end
 ---@field filter_resonance number 0..0.3, resonance of the Renoise filter path (share of the parameter range)
 ---@field fill_notes boolean free phrase and sample slots get playable notes around the notes the song uses
 ---@field target_bpm number|nil song BPM of this import, nil = the song's own (depends on the song, so never saved)
+---@field subsong integer|nil 1-based song of a file with several songs (C64 SID; never saved)
 
 ---The saved options.
 ---@return AhxImportOptions

@@ -71,6 +71,10 @@ end
 ---@field song_bpm number BPM of the song's own timing
 ---@field row_name string what a pattern row is called ('AHX row', 'FC row')
 ---@field filter boolean the format has filter sweeps for the Renoise filter (shows the filter options)
+---@field subsongs { count: integer, start: integer }|nil songs of the file (1-based start song); a choice when there
+---are more than one
+---@field row_grid table|nil SID: the found row grid { row_frames, offset, frame_rate, maximum, tempo(row_frames,
+---frame_rate), analyze(subsong, done(grid)) } shown and corrected in the dialog
 
 ---@param info OptionsDialogInfo
 ---@param on_import fun(options: AhxImportOptions)
@@ -79,6 +83,19 @@ function OptionsDialog.show(info, on_import, on_cancel)
   local vb = renoise.ViewBuilder()
   local options = Preferences.load()
   local song_bpm = info.song_bpm
+  local subsong = info.subsongs and info.subsongs.start or nil
+  local grid = nil
+  if info.row_grid then
+    grid = {
+      row_frames = info.row_grid.row_frames,
+      offset = info.row_grid.offset,
+      frame_rate = info.row_grid.frame_rate,
+      tempo = info.row_grid.tempo,
+    }
+  end
+  local function song_bpm_text()
+    return ('Song: %g BPM. The pitch stays, the instruments follow the tempo.'):format(song_bpm)
+  end
   local target_bpm = song_bpm
   local sections = {}
   local close
@@ -150,13 +167,92 @@ function OptionsDialog.show(info, on_import, on_cancel)
       fill_notes = options.fill_notes,
       tuning = options.tuning,
       target_bpm = target_bpm,
+      subsong = subsong,
+      row_frames = grid and grid.row_frames or nil,
+      grid_offset = grid and grid.offset or nil,
     })
+  end
+
+  -- The row grid of the song (C64 SID: found before the dialog, can be corrected; only for this import, never saved).
+  local function grid_text()
+    return ('%d frames per row at %.2f Hz = %g BPM (4 rows per beat)'):format(
+      grid.row_frames,
+      grid.frame_rate,
+      grid.tempo(grid.row_frames, grid.frame_rate)
+    )
+  end
+  -- A new row length changes the song's tempo; the target BPM follows it.
+  local function grid_changed()
+    vb.views.grid_text.text = grid_text()
+    song_bpm = grid.tempo(grid.row_frames, grid.frame_rate)
+    target_bpm = math.max(Timing.MIN_BPM, math.min(Timing.MAX_BPM, song_bpm))
+    vb.views.target_bpm_box.value = target_bpm
+    vb.views.song_bpm_text.text = song_bpm_text()
+  end
+
+  -- Files with several songs (C64 SID): which one to import (only for this import, never saved).
+  local song_items = {}
+  if info.subsongs and info.subsongs.count > 1 then
+    local labels = {}
+    for index = 1, info.subsongs.count do
+      labels[index] = index == info.subsongs.start and ('%d (start song)'):format(index) or tostring(index)
+    end
+    song_items[#song_items + 1] = Widgets.labeled(
+      vb,
+      'Subtune',
+      vb:popup {
+        width = POPUP_WIDTH,
+        items = labels,
+        tooltip = 'The file holds several songs. Each one is imported on its own.',
+        value = subsong,
+        notifier = function(value)
+          subsong = value
+          if grid then
+            -- The grid of that song (the song plays for a moment, with a small progress dialog).
+            info.row_grid.analyze(value, function(found)
+              if not found or subsong ~= value then
+                return
+              end
+              grid.row_frames, grid.offset, grid.frame_rate = found.row_frames, found.offset, found.frame_rate
+              vb.views.row_frames_box.value = grid.row_frames
+              grid_changed()
+            end)
+          end
+        end,
+      }
+    )
+  end
+  if grid then
+    song_items[#song_items + 1] = Widgets.labeled(
+      vb,
+      'Row length',
+      vb:valuebox {
+        id = 'row_frames_box',
+        width = POPUP_WIDTH,
+        min = 1,
+        max = info.row_grid.maximum,
+        value = grid.row_frames,
+        tooltip = 'Frames (calls of the play routine) per pattern row. Found from the note starts of the song; '
+          .. 'correct it when the notes do not sit on the rows.',
+        notifier = function(value)
+          grid.row_frames = value
+          grid.offset = grid.offset % value
+          grid_changed()
+        end,
+      }
+    )
+    song_items[#song_items + 1] = vb:text { id = 'grid_text', text = grid_text(), style = 'disabled' }
+  end
+  local song_section = vb:column {}
+  if #song_items > 0 then
+    song_section = Widgets.section(vb, 'Song', song_items, sections)
   end
 
   local content = vb:column {
     margin = Widgets.MARGIN,
     spacing = Widgets.SPACING,
     Widgets.header(vb, info.title, info.subtitle),
+    song_section,
     Widgets.section(vb, 'Samples', {
       Widgets.labeled(
         vb,
@@ -327,6 +423,7 @@ function OptionsDialog.show(info, on_import, on_cancel)
         vb,
         'Target BPM',
         vb:valuebox {
+          id = 'target_bpm_box',
           width = POPUP_WIDTH,
           tooltip = TOOLTIPS.target_bpm,
           min = Timing.MIN_BPM,
@@ -347,7 +444,8 @@ function OptionsDialog.show(info, on_import, on_cancel)
         }
       ),
       vb:text {
-        text = ('Song: %g BPM. The pitch stays, the instruments follow the tempo.'):format(song_bpm),
+        id = 'song_bpm_text',
+        text = song_bpm_text(),
         style = 'disabled',
       },
       Widgets.labeled(
