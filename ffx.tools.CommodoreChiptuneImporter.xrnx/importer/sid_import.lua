@@ -1,7 +1,7 @@
 -- Import of a C64 SID song (PSID/RSID): the format part of the controller's workflow (see `Controller`). The song runs
 -- on the emulated machine (`SidRecorder`), its notes become phrases and patterns (`SidWriter`). Phase 1: the subtune
--- chosen in the options dialog (the start song by default), at most MAX_SECONDS; filter, ring modulation, sync and
--- further SID chips are reported, not converted.
+-- chosen in the options dialog (the start song by default), for the render length chosen there (MAX_SECONDS by
+-- default); filter, ring modulation, sync and further SID chips are reported, not converted.
 --
 -- Tempo: the row grid of the song is found before the options dialog (`SidGrid`, from the first ANALYSIS_SECONDS) and
 -- can be corrected there. A pattern row is a row of the grid at 4 rows per beat: BPM = frame rate · 60 / (row frames ·
@@ -26,6 +26,9 @@ SidImport.EXTENSIONS = { 'sid', 'psid' }
 
 -- The file does not tell where a song ends; a song that falls silent ends earlier.
 local MAX_SECONDS = 180
+-- Limits of the render length the options dialog offers.
+local MIN_RENDER_SECONDS = 10
+local MAX_RENDER_SECONDS = 600
 -- Played before the options dialog to find the row grid.
 local ANALYSIS_SECONDS = 60
 
@@ -149,6 +152,9 @@ function SidImport.dialog_info(song, file_name)
       frame_rate = grid.frame_rate,
       maximum = SidGrid.MAXIMUM_ROW_FRAMES,
       tempo = SidGrid.tempo,
+      seconds = MAX_SECONDS,
+      min_seconds = MIN_RENDER_SECONDS,
+      max_seconds = MAX_RENDER_SECONDS,
       analyze = function(subsong, done)
         SidImport.analyze_async(song, subsong, done)
       end,
@@ -191,7 +197,8 @@ function SidImport.build_song(song, file_name, options)
     report('second and third SID chip (not converted)')
   end
 
-  local recording = SidRecorder.run(song.data, song.subsong - 1, MAX_SECONDS, function(message)
+  local seconds = options.render_seconds or MAX_SECONDS
+  local recording = SidRecorder.run(song.data, song.subsong - 1, seconds, function(message)
     ProcessSlicer.step(message)
   end)
   for name, count in pairs(recording.uses) do

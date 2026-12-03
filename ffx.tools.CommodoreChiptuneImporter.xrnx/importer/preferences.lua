@@ -68,6 +68,7 @@ end
 ---@field fill_notes boolean free phrase and sample slots get playable notes around the notes the song uses
 ---@field target_bpm number|nil song BPM of this import, nil = the song's own (depends on the song, so never saved)
 ---@field subsong integer|nil 1-based song of a file with several songs (C64 SID; never saved)
+---@field render_seconds integer|nil C64 SID: how long the song is played and imported at most (never saved)
 
 ---The saved options.
 ---@return AhxImportOptions

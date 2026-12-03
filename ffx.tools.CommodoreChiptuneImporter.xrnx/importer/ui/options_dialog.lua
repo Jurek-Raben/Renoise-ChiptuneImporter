@@ -74,7 +74,8 @@ end
 ---@field subsongs { count: integer, start: integer }|nil songs of the file (1-based start song); a choice when there
 ---are more than one
 ---@field row_grid table|nil SID: the found row grid { row_frames, offset, frame_rate, maximum, tempo(row_frames,
----frame_rate), analyze(subsong, done(grid)) } shown and corrected in the dialog
+---frame_rate), seconds, min_seconds, max_seconds (render length), analyze(subsong, done(grid)) } shown and corrected
+---in the dialog
 
 ---@param info OptionsDialogInfo
 ---@param on_import fun(options: AhxImportOptions)
@@ -91,6 +92,7 @@ function OptionsDialog.show(info, on_import, on_cancel)
       offset = info.row_grid.offset,
       frame_rate = info.row_grid.frame_rate,
       tempo = info.row_grid.tempo,
+      seconds = info.row_grid.seconds,
     }
   end
   local function song_bpm_text()
@@ -170,6 +172,7 @@ function OptionsDialog.show(info, on_import, on_cancel)
       subsong = subsong,
       row_frames = grid and grid.row_frames or nil,
       grid_offset = grid and grid.offset or nil,
+      render_seconds = grid and grid.seconds or nil,
     })
   end
 
@@ -242,6 +245,27 @@ function OptionsDialog.show(info, on_import, on_cancel)
       }
     )
     song_items[#song_items + 1] = vb:text { id = 'grid_text', text = grid_text(), style = 'disabled' }
+    song_items[#song_items + 1] = Widgets.labeled(
+      vb,
+      'Render length',
+      vb:row {
+        spacing = 6,
+        vb:slider {
+          width = POPUP_WIDTH - 40,
+          min = info.row_grid.min_seconds,
+          max = info.row_grid.max_seconds,
+          default = info.row_grid.seconds,
+          value = grid.seconds,
+          tooltip = 'How much of the song is played and imported at most. Longer takes longer to import and gives '
+            .. 'more patterns.',
+          notifier = function(value)
+            grid.seconds = math.floor(value + 0.5)
+            vb.views.render_length_text.text = ('%d s'):format(grid.seconds)
+          end,
+        },
+        vb:text { id = 'render_length_text', text = ('%d s'):format(grid.seconds), width = 40 },
+      }
+    )
   end
   local song_section = vb:column {}
   if #song_items > 0 then
