@@ -24,9 +24,10 @@ The format is recognized from the file content, not from the extension.
 
 ## Installation
 
-1. Download `ffx.tools.CommodoreChiptuneImporter.xrnx` from the
+1. Delete the old ai.claude.AHXImporter.xrnx in Renoise tools settings or in the config dir.
+2. Download `ffx.tools.CommodoreChiptuneImporter.xrnx` from the
    [latest release](https://github.com/Jurek-Raben/Renoise-CommodoreChiptuneImporter/releases/latest).
-2. Drag the file onto the Renoise window, or double-click it.
+3. Drag the file onto the Renoise window, or double-click it.
 
 ## Usage
 
