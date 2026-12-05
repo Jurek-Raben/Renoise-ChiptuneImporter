@@ -433,7 +433,8 @@ function SidGrid.find(notes, frame_rate)
 end
 
 ---Weight of a note for the bar phase: loudness (peak of envelope level · master volume shortly after the start) times
----the square root of its length in rows, bass notes more.
+---the square root of its length in rows, bass notes more. Frames of other chips (AY, see `AyAnalysis`) bring their
+---own `loudness` (0..1) and `bass`.
 ---@param recording SidRecording
 ---@param note SidNote
 ---@param row_frames number
@@ -445,14 +446,15 @@ local function note_weight(recording, note, row_frames, bar_rows)
   for frame = note.start, note.start + math.min(note.length, math.ceil(LOUDNESS_ROWS * row_frames)) - 1 do
     local state = frames[frame]
     if state then
-      loudness = math.max(loudness, state.level * state.volume / (255 * 15))
+      loudness = math.max(loudness, state.loudness or state.level * state.volume / (255 * 15))
     end
   end
   if loudness == 0 then
     return 0
   end
   local start = frames[note.start]
-  local bass = start and start.frequency > 0 and start.frequency < BASS_FREQUENCY
+  local bass = start ~= nil
+    and (start.bass or ((start.frequency or 0) > 0 and start.frequency < BASS_FREQUENCY))
   local rows = math.max(1, math.min(note.length / row_frames, MAXIMUM_LENGTH_BARS * bar_rows))
   return loudness * math.sqrt(rows) * (bass and BASS_WEIGHT or 1)
 end

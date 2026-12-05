@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<RenoiseScriptingTool doc_version="0">
+  <ApiVersion>6.2</ApiVersion>
+  <Id>ffx.tools.ChiptuneImporter</Id>
+  <Version>0.12</Version>
+  <Author>Jurek Raben, Claude</Author>
+  <Name>Chiptune Importer</Name>
+  <Category>Import</Category>
+  <Description>Imports AHX/THX, Future Composer 1.0-1.4, Delta Music 2, SoundMon and SidMon 1 chiptune songs, C64 SID songs and AY songs (Amstrad CPC, ZX Spectrum)</Description>
+  <UpdateURL>https://github.com/Jurek-Raben/Renoise-ChiptuneImporter/releases/latest/download/ffx.tools.ChiptuneImporter.xrnx</UpdateURL>
+  <Platform>Windows, Mac, Linux</Platform>
+</RenoiseScriptingTool>

@@ -1,4 +1,5 @@
--- Turns a SID recording into Renoise instruments and pattern data.
+-- Turns a SID recording into Renoise instruments and pattern data. The AY import (`AyImport`) uses it too, with a
+-- `NoteSource` of its own for the frames, samples and names of its chip.
 --
 -- Every note becomes a phrase from its recorded frames (phase 1): the waveform and pulse width of every frame select a
 -- sample (one cycle of the waveform, phase kept across waveform changes like the oscillator), the frequency is the
@@ -23,6 +24,7 @@ local SidWriter = {}
 
 -- Phrases have at most 512 lines, and the phrase adds one after the frames (the held last frame or a note-off).
 local MAX_NOTE_FRAMES = 511
+SidWriter.MAX_NOTE_FRAMES = MAX_NOTE_FRAMES
 -- Most distinct waveforms (with pulse widths) of one instrument; fine tune and note start copies come on top.
 local MAX_WAVES = 96
 local MAX_PHRASES = PhraseSet.MAX_PHRASES
@@ -103,6 +105,49 @@ local function starts_with(longer, shorter)
   return true
 end
 
+---@class NoteSource
+---@field note_frames fun(recording: table, note: table, tuning: integer): table[] the phrase frames of a note
+---{ state (key or nil when silent), pitch, volume (0..64), restart }, at most MAX_NOTE_FRAMES
+---@field make_state fun(frame: table, index: integer): PaulaState the sample state of a frame's key
+---@field describe fun(state: PaulaState): string sample name
+---@field instrument_name fun(recording: table, number: integer, key: string): string
+---@field label string in the log
+
+---The C64 SID.
+---@type NoteSource
+local SID_SOURCE = {
+  note_frames = note_frames,
+  make_state = function(frame, index)
+    if frame.state == 'noise' then
+      return PaulaWriter.noise_state('noise', SidWaves.noise())
+    end
+    local state = PaulaWriter.wave_state(index, SidWaves.cycle(frame.state))
+    state.key = frame.state
+    return state
+  end,
+  describe = function(state)
+    if state.id == 'noise' then
+      return 'Noise'
+    end
+    local waves = tonumber(state.key:sub(1, 2), 16)
+    local names = {}
+    if bit.band(waves, 0x10) ~= 0 then
+      names[#names + 1] = 'Tri'
+    end
+    if bit.band(waves, 0x20) ~= 0 then
+      names[#names + 1] = 'Saw'
+    end
+    if bit.band(waves, 0x40) ~= 0 then
+      names[#names + 1] = ('Pulse %d'):format(tonumber(state.key:sub(4)))
+    end
+    return table.concat(names, '+')
+  end,
+  instrument_name = function(_, number, key)
+    return ('SID %02d %s'):format(number, key:sub(1, 4))
+  end,
+  label = 'SID',
+}
+
 ---Fills a Renoise instrument with the samples and phrases of note recordings (one phrase each).
 ---@param target renoise.Instrument
 ---@param name string
@@ -112,8 +157,9 @@ end
 ---@param report fun(name: string)
 ---@param options AhxImportOptions
 ---@param instrument_options AhxImportOptions
+---@param source NoteSource
 ---@return table<string, integer> phrase index by entry index (as string)
-local function build_instrument(target, name, number, entries, plan, report, options, instrument_options)
+local function build_instrument(target, name, number, entries, plan, report, options, instrument_options, source)
   -- The states of all recordings together, then one view per recording.
   local all_frames, offsets = {}, {}
   for index, entry in ipairs(entries) do
@@ -122,14 +168,7 @@ local function build_instrument(target, name, number, entries, plan, report, opt
       all_frames[#all_frames + 1] = frame
     end
   end
-  local state_set, thinned = PaulaWriter.collect_states(all_frames, MAX_WAVES, function(frame, index)
-    if frame.state == 'noise' then
-      return PaulaWriter.noise_state('noise', SidWaves.noise())
-    end
-    local state = PaulaWriter.wave_state(index, SidWaves.cycle(frame.state))
-    state.key = frame.state
-    return state
-  end)
+  local state_set, thinned = PaulaWriter.collect_states(all_frames, MAX_WAVES, source.make_state)
   if thinned then
     report('waveforms thinned out (more than 96 different waveforms in one instrument)')
   end
@@ -165,7 +204,7 @@ local function build_instrument(target, name, number, entries, plan, report, opt
     report = report,
     options = instrument_options,
     build_plain = function()
-      error('SID instruments have no plain phrases')
+      error(('%s instruments have no plain phrases'):format(source.label))
     end,
     build_variant = function(variant, fine_steps)
       local entry = variant.entry
@@ -182,23 +221,7 @@ local function build_instrument(target, name, number, entries, plan, report, opt
         end
       )
     end,
-    describe = function(state)
-      if state.id == 'noise' then
-        return 'Noise'
-      end
-      local waves = tonumber(state.key:sub(1, 2), 16)
-      local names = {}
-      if bit.band(waves, 0x10) ~= 0 then
-        names[#names + 1] = 'Tri'
-      end
-      if bit.band(waves, 0x20) ~= 0 then
-        names[#names + 1] = 'Saw'
-      end
-      if bit.band(waves, 0x40) ~= 0 then
-        names[#names + 1] = ('Pulse %d'):format(tonumber(state.key:sub(4)))
-      end
-      return table.concat(names, '+')
-    end,
+    describe = source.describe,
   })
 end
 
@@ -207,8 +230,10 @@ end
 ---@param plan AhxTimingPlan
 ---@param report fun(name: string)
 ---@param options AhxImportOptions
+---@param source NoteSource|nil the chip (the C64 SID when nil)
 ---@return table<SidNote, { instrument: integer, phrase: integer, note: integer }> what every note plays
-function SidWriter.write_instruments(recording, plan, report, options)
+function SidWriter.write_instruments(recording, plan, report, options, source)
+  source = source or SID_SOURCE
   local rns = renoise.song()
   -- Notes by instrument, in order of the instruments' first notes.
   local groups, order = {}, {}
@@ -234,7 +259,7 @@ function SidWriter.write_instruments(recording, plan, report, options)
     -- Distinct note recordings, longest first; shorter ones that start a longer one share it.
     local recordings = {}
     for _, note in ipairs(groups[instrument_key]) do
-      recordings[#recordings + 1] = { note = note, frames = note_frames(recording, note, options.tuning) }
+      recordings[#recordings + 1] = { note = note, frames = source.note_frames(recording, note, options.tuning) }
     end
     table.sort(recordings, function(a, b)
       return #a.frames > #b.frames
@@ -275,7 +300,7 @@ function SidWriter.write_instruments(recording, plan, report, options)
       table.insert(parts[part], entry)
     end
     if #parts > 1 then
-      Util.log('SID instrument %s: %d notes split into %d instruments', instrument_key, #kept, #parts)
+      Util.log('%s instrument %s: %d notes split into %d instruments', source.label, instrument_key, #kept, #parts)
     end
 
     for part_index, part in ipairs(parts) do
@@ -291,7 +316,7 @@ function SidWriter.write_instruments(recording, plan, report, options)
         for _, entry in ipairs(part) do
           entry.silent = true
         end
-        Util.log('SID instrument %s: silent, left out', instrument_key)
+        Util.log('%s instrument %s: silent, left out', source.label, instrument_key)
       elseif number >= MAX_INSTRUMENTS then
         -- No instrument left: the notes of this part play a phrase of an earlier part (see below).
         report('notes beyond the instrument limit (play a phrase of the same instrument)')
@@ -301,14 +326,15 @@ function SidWriter.write_instruments(recording, plan, report, options)
           rns:insert_instrument_at(number)
         end
         local target = rns.instruments[number]
-        local name = ('SID %02d %s'):format(number, instrument_key:sub(1, 4))
+        local name = source.instrument_name(recording, number, instrument_key)
         if #parts > 1 then
           name = ('%s (%d/%d)'):format(name, part_index, #parts)
         end
         target:clear()
         target.name = name
         target.volume = math.db2lin(PhraseSet.INSTRUMENT_VOLUME_DB)
-        local variant_index = build_instrument(target, name, number, part, plan, report, options, instrument_options)
+        local variant_index =
+          build_instrument(target, name, number, part, plan, report, options, instrument_options, source)
         for index, entry in ipairs(part) do
           entry.target = { instrument = number, phrase = variant_index[tostring(index)], note = entry.trigger_note }
         end

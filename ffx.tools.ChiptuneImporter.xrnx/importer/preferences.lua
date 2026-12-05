@@ -21,7 +21,7 @@ Preferences.DEFAULT_ROLL_OFF = 0.5
 Preferences.MAX_CROSSFADE_MS = 80
 Preferences.DEFAULT_CROSSFADE_MS = 10
 
-local document = renoise.Document.create('CommodoreChiptuneImporterPreferences') {
+local document = renoise.Document.create('ChiptuneImporterPreferences') {
   -- Index into INTERPOLATIONS, equal to renoise.Sample.INTERPOLATE_* (1 = none).
   interpolation = 4,
   -- Renoise's sample option "Oversample" (band-limited playback of the interpolation).

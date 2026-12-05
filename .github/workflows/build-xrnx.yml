@@ -1,5 +1,5 @@
 # Builds the Renoise tool package (.xrnx) on every push/merge to main.
-# The package is a zip of the *contents* of ffx.tools.CommodoreChiptuneImporter.xrnx/ (manifest.xml at the zip root).
+# The package is a zip of the *contents* of ffx.tools.ChiptuneImporter.xrnx/ (manifest.xml at the zip root).
 # It is uploaded as a workflow artifact and attached to a GitHub release named after the manifest version.
 
 name: Build xrnx
@@ -17,7 +17,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      TOOL_DIR: ffx.tools.CommodoreChiptuneImporter.xrnx
+      TOOL_DIR: ffx.tools.ChiptuneImporter.xrnx
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -68,5 +68,5 @@ jobs:
             # Same manifest version: replace the package of the existing release.
             gh release upload "$TAG" "$FILE" --clobber
           else
-            gh release create "$TAG" "$FILE" --target "$GITHUB_SHA" --title "Commodore Chiptune Importer $TAG" --generate-notes
+            gh release create "$TAG" "$FILE" --target "$GITHUB_SHA" --title "Chiptune Importer $TAG" --generate-notes
           fi

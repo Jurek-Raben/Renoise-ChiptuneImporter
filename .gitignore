@@ -3,5 +3,5 @@ build
 .vscode
 target
 .idea
-ffx.tools.CommodoreChiptuneImporter.xrnx/preferences.xml
+ffx.tools.ChiptuneImporter.xrnx/preferences.xml
 .claude/

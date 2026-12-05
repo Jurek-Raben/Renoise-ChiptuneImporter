@@ -1,6 +1,6 @@
--- Import workflow: pick or receive a file, parse it (AHX/THX, Future Composer, Delta Music 2, SoundMon, SidMon 1 or
--- C64 SID, recognized by the header or the player code), ask for the import options, create a new song and build it
--- sliced with a progress dialog.
+-- Import workflow: pick or receive a file, parse it (AHX/THX, Future Composer, Delta Music 2, SoundMon, SidMon 1,
+-- C64 SID or AY, recognized by the header or the player code), ask for the import options, create a new song and build
+-- it sliced with a progress dialog.
 
 local NoteUsage = require('ahx.note_usage')
 local Parser = require('ahx.parser')
@@ -8,10 +8,12 @@ local PatternConverter = require('ahx.pattern_converter')
 local Resolution = require('ahx.resolution')
 local Sequence = require('ahx.sequence')
 local Timing = require('ahx.timing')
+local AyFile = require('ay.file')
 local BpReplayer = require('bp.replayer')
 local Dm2Replayer = require('dm2.replayer')
 local FcParser = require('fc.parser')
 local Sd1Replayer = require('sd1.replayer')
+local AyImport = require('importer.ay_import')
 local BpImport = require('importer.bp_import')
 local Dm2Import = require('importer.dm2_import')
 local FcImport = require('importer.fc_import')
@@ -127,6 +129,15 @@ local SID_FORMAT = {
 }
 
 ---@type ImportFormat
+local AY_FORMAT = {
+  name = AyImport.NAME,
+  build_song = AyImport.build_song,
+  song_name = AyImport.song_name,
+  dialog_info = AyImport.dialog_info,
+  prepare = AyImport.prepare,
+}
+
+---@type ImportFormat
 local SD1_FORMAT = {
   name = Sd1Import.NAME,
   build_song = Sd1Import.build_song,
@@ -219,7 +230,7 @@ local function read_file(file_name)
   return data
 end
 
----Imports an AHX, Future Composer, Delta Music 2, SoundMon, SidMon 1 or SID file into a new song.
+---Imports an AHX, Future Composer, Delta Music 2, SoundMon, SidMon 1, SID or AY file into a new song.
 ---@param file_name string
 ---@return boolean success the file is a valid song and the import was started
 function Controller.import_file(file_name)
@@ -234,6 +245,9 @@ function Controller.import_file(file_name)
     if data:sub(1, 4) == 'PSID' or data:sub(1, 4) == 'RSID' then
       format = SID_FORMAT
       song, parse_error = SidImport.parse(data)
+    elseif AyFile.is_ay(data) then
+      format = AY_FORMAT
+      song, parse_error = AyImport.parse(data)
     elseif FcParser.is_fc(data) then
       format = FC_FORMAT
       song, parse_error = FcParser.parse(data)
@@ -335,6 +349,9 @@ function Controller.extensions()
   for _, extension in ipairs(SidImport.EXTENSIONS) do
     extensions[#extensions + 1] = extension
   end
+  for _, extension in ipairs(AyImport.EXTENSIONS) do
+    extensions[#extensions + 1] = extension
+  end
   return extensions
 end
 
@@ -349,6 +366,14 @@ end
 ---Asks for a C64 SID file and imports it.
 function Controller.start_sid()
   local file_name = renoise.app():prompt_for_filename_to_read(SidImport.EXTENSIONS, 'Import SID Song')
+  if file_name ~= '' then
+    Controller.import_file(file_name)
+  end
+end
+
+---Asks for an AY file (Amstrad CPC, ZX Spectrum) and imports it.
+function Controller.start_ay()
+  local file_name = renoise.app():prompt_for_filename_to_read(AyImport.EXTENSIONS, 'Import AY Song')
   if file_name ~= '' then
     Controller.import_file(file_name)
   end
