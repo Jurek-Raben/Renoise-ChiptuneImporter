@@ -25,8 +25,9 @@ The format is recognized from the file content, not from the extension.
 ## Installation
 
 1. Delete the old ai.claude.AHXImporter.xrnx in Renoise tools settings or in the config dir.
-2. Download `ffx.tools.CommodoreChiptuneImporter.xrnx` from the
-   [latest release](https://github.com/Jurek-Raben/Renoise-CommodoreChiptuneImporter/releases/latest).
+2. Download
+   [ffx.tools.CommodoreChiptuneImporter.xrnx](https://github.com/Jurek-Raben/Renoise-CommodoreChiptuneImporter/releases/latest/download/ffx.tools.CommodoreChiptuneImporter.xrnx)
+   (the [latest release](https://github.com/Jurek-Raben/Renoise-CommodoreChiptuneImporter/releases/latest)).
 3. Drag the file onto the Renoise window, or double-click it.
 
 ## Usage
@@ -45,6 +46,10 @@ The dialog starts with your saved options. _Import_ uses the current choice, and
 - **Song:** target BPM (the pitch stays and the whole song gets faster or slower). C64 SID files add:
   - **Subtune:** files with several songs import one at a time.
   - **Row length:** the detected number of frames per pattern row. Correct it if the notes do not sit on the rows.
+    Rows may also be detected as a repeating cycle of unequal steps (e.g. 3/3/2 frames or a 7/5 swing). Setting a
+    value by hand makes all rows equally long.
+  - **Rows per beat:** the detected meter: 4 for straight sixteenths, 3 for shuffles and triplets. It sets the bars,
+    the pattern length (four bars) and the BPM.
 - **Samples:**
   - **Interpolation:** None / Linear / Cubic / Sinc.
   - **Oversample:** Renoise's oversampling for the samples.

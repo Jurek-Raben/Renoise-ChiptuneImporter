@@ -2,10 +2,11 @@
 <RenoiseScriptingTool doc_version="0">
   <ApiVersion>6.2</ApiVersion>
   <Id>ffx.tools.CommodoreChiptuneImporter</Id>
-  <Version>0.9</Version>
+  <Version>0.10</Version>
   <Author>Jurek Raben, Claude</Author>
   <Name>Commodore Chiptune Importer</Name>
   <Category>Import</Category>
   <Description>Imports AHX/THX, Future Composer 1.0-1.4, Delta Music 2, SoundMon and SidMon 1 chiptune songs and C64 SID songs</Description>
+  <UpdateURL>https://github.com/Jurek-Raben/Renoise-CommodoreChiptuneImporter/releases/latest/download/ffx.tools.CommodoreChiptuneImporter.xrnx</UpdateURL>
   <Platform>Windows, Mac, Linux</Platform>
 </RenoiseScriptingTool>
