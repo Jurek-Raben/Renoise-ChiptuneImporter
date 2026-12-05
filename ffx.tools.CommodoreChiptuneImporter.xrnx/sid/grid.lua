@@ -31,6 +31,10 @@ SidGrid.MAXIMUM_ROW_FRAMES = MAXIMUM_ROW_FRAMES
 local MINIMUM_STEP_FRAMES = 2
 local MAXIMUM_CYCLE_STEPS = 4
 local MINIMUM_GRID_SHARE = 0.9
+-- A cycle of half the period is taken instead when it holds nearly all starts and clearly more (reyn ouwehand - last
+-- ninja 3, subtune 6: 6/5/5 holds 93 %, 3/3/2 all; the rest would only go to the delay column).
+local REFINED_GRID_SHARE = 0.98
+local REFINED_GRID_GAIN = 0.03
 -- Shortest and longest step of a cycle relative to its average step: 3/3/2 (reyn ouwehand - last ninja 3, subtune 6)
 -- and swing 7/5 are rows, 5/5/2 is a swing grid plus flams 2 frames after the beat (vincenzo - coco funktro).
 local MINIMUM_STEP_SHARE = 0.6
@@ -380,6 +384,13 @@ function SidGrid.find(notes, frame_rate)
       for period = count * MAXIMUM_ROW_FRAMES, count * MINIMUM_STEP_FRAMES, -1 do
         local share, steps, offset = cycle_fit(starts, period, count)
         if steps and share >= MINIMUM_GRID_SHARE then
+          while period % 2 == 0 and period / 2 >= count * MINIMUM_STEP_FRAMES do
+            local finer_share, finer_steps, finer_offset = cycle_fit(starts, period / 2, count)
+            if not finer_steps or finer_share < REFINED_GRID_SHARE or finer_share < share + REFINED_GRID_GAIN then
+              break
+            end
+            period, share, steps, offset = period / 2, finer_share, finer_steps, finer_offset
+          end
           grid = { steps = steps, lines_per_row = 1, offset = offset, frame_rate = frame_rate }
           break
         end

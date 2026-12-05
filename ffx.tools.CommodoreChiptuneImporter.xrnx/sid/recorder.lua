@@ -1,7 +1,9 @@
 -- Plays a SID song on the emulated machine and records, frame by frame, what each of the three voices of the first SID
 -- does: frequency, pulse width, control (waveform, gate, test, ring, sync), envelope settings, the envelope level (in
 -- the middle of the frame) and the master volume. Notes start where the gate rises (also off and on within one call
--- of the play routine); a note lasts until the voice's next note.
+-- of the play routine); a note lasts until the voice's next note. An off and on within one call shortly after the
+-- voice's last trigger continues the note: wave tables of drums switch the waveform that way every frame (laxity -
+-- ikari intro writes $80 before each step of its snare), which made one note per frame.
 --
 -- Instruments are grouped by the envelope settings at the note start and the waveforms of the note's first frames
 -- (phase 1; the WaveTableImporter traces the table addresses the player reads them from instead).
@@ -15,6 +17,8 @@ local SidRecorder = {}
 
 -- Frames that decide the instrument of a note (their waveforms).
 local INSTRUMENT_WAVE_FRAMES = 4
+-- An off and on of the gate within one call up to this many frames after the voice's last trigger continues the note.
+local RETRIGGER_FRAMES = 2
 -- A song that stays silent this long has ended.
 local SILENT_SECONDS = 5
 
@@ -52,6 +56,8 @@ function SidRecorder.run(data, subsong, max_seconds, step)
     result.uses[name] = (result.uses[name] or 0) + 1
   end
   local gates = { false, false, false }
+  -- Frame of the last gate rise of each voice (also of the ones that continued a note).
+  local triggered = { -math.huge, -math.huge, -math.huge }
   local open_notes = {}
   local heard, silent_frames = false, 0
   local random = 0x1234
@@ -85,6 +91,8 @@ function SidRecorder.run(data, subsong, max_seconds, step)
       local attack_decay = machine:sid_register(base + 5)
       local sustain_release = machine:sid_register(base + 6)
       local envelope = envelopes[voice]
+      -- The gate at the end of the previous call: a rise while it was on is an off and on within this call.
+      local held = gates[voice]
       for _, value in ipairs(writes[voice]) do
         local gate = bit.band(value, 1) ~= 0
         if gate and not gates[voice] then
@@ -124,6 +132,12 @@ function SidRecorder.run(data, subsong, max_seconds, step)
         end
       end
 
+      if rises[voice] then
+        if held and frame - triggered[voice] <= RETRIGGER_FRAMES then
+          rises[voice] = false
+        end
+        triggered[voice] = frame
+      end
       if rises[voice] then
         local open = open_notes[voice]
         if open then
