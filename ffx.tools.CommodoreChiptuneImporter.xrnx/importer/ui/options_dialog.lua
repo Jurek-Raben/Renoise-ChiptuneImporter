@@ -73,9 +73,9 @@ end
 ---@field filter boolean the format has filter sweeps for the Renoise filter (shows the filter options)
 ---@field subsongs { count: integer, start: integer }|nil songs of the file (1-based start song); a choice when there
 ---are more than one
----@field row_grid table|nil SID: the found row grid { row_frames, offset, frame_rate, maximum, tempo(row_frames,
----frame_rate), seconds, min_seconds, max_seconds (render length), analyze(subsong, done(grid)) } shown and corrected
----in the dialog
+---@field row_grid table|nil SID: the found row grid { grid (SidRowGrid), maximum, tempo(grid), describe(grid),
+---row_frames(grid), even(row_frames, offset, rows_per_beat, frame_rate), copy(grid), seconds, min_seconds,
+---max_seconds (render length), analyze(subsong, done(grid)) } shown and corrected in the dialog
 
 ---@param info OptionsDialogInfo
 ---@param on_import fun(options: AhxImportOptions)
@@ -85,15 +85,10 @@ function OptionsDialog.show(info, on_import, on_cancel)
   local options = Preferences.load()
   local song_bpm = info.song_bpm
   local subsong = info.subsongs and info.subsongs.start or nil
-  local grid = nil
+  local grid, render_seconds = nil, nil
   if info.row_grid then
-    grid = {
-      row_frames = info.row_grid.row_frames,
-      offset = info.row_grid.offset,
-      frame_rate = info.row_grid.frame_rate,
-      tempo = info.row_grid.tempo,
-      seconds = info.row_grid.seconds,
-    }
+    grid = info.row_grid.copy(info.row_grid.grid)
+    render_seconds = info.row_grid.seconds
   end
   local function song_bpm_text()
     return ('Song: %g BPM. The pitch stays, the instruments follow the tempo.'):format(song_bpm)
@@ -170,24 +165,23 @@ function OptionsDialog.show(info, on_import, on_cancel)
       tuning = options.tuning,
       target_bpm = target_bpm,
       subsong = subsong,
-      row_frames = grid and grid.row_frames or nil,
-      grid_offset = grid and grid.offset or nil,
-      render_seconds = grid and grid.seconds or nil,
+      row_grid = grid and info.row_grid.copy(grid) or nil,
+      render_seconds = render_seconds,
     })
   end
 
   -- The row grid of the song (C64 SID: found before the dialog, can be corrected; only for this import, never saved).
   local function grid_text()
-    return ('%d frames per row at %.2f Hz = %g BPM (4 rows per beat)'):format(
-      grid.row_frames,
-      grid.frame_rate,
-      grid.tempo(grid.row_frames, grid.frame_rate)
-    )
+    return info.row_grid.describe(grid)
   end
-  -- A new row length changes the song's tempo; the target BPM follows it.
+  -- Row length in whole frames for the value box (rows of fractional length are rounded).
+  local function row_length()
+    return math.max(1, math.floor(info.row_grid.row_frames(grid) + 0.5))
+  end
+  -- A new row length or meter changes the song's tempo; the target BPM follows it.
   local function grid_changed()
     vb.views.grid_text.text = grid_text()
-    song_bpm = grid.tempo(grid.row_frames, grid.frame_rate)
+    song_bpm = info.row_grid.tempo(grid)
     target_bpm = math.max(Timing.MIN_BPM, math.min(Timing.MAX_BPM, song_bpm))
     vb.views.target_bpm_box.value = target_bpm
     vb.views.song_bpm_text.text = song_bpm_text()
@@ -216,8 +210,9 @@ function OptionsDialog.show(info, on_import, on_cancel)
               if not found or subsong ~= value then
                 return
               end
-              grid.row_frames, grid.offset, grid.frame_rate = found.row_frames, found.offset, found.frame_rate
-              vb.views.row_frames_box.value = grid.row_frames
+              grid = info.row_grid.copy(found)
+              vb.views.row_frames_box.value = row_length()
+              vb.views.rows_per_beat_box.value = grid.rows_per_beat
               grid_changed()
             end)
           end
@@ -234,12 +229,31 @@ function OptionsDialog.show(info, on_import, on_cancel)
         width = POPUP_WIDTH,
         min = 1,
         max = info.row_grid.maximum,
-        value = grid.row_frames,
+        value = row_length(),
         tooltip = 'Frames (calls of the play routine) per pattern row. Found from the note starts of the song; '
-          .. 'correct it when the notes do not sit on the rows.',
+          .. 'correct it when the notes do not sit on the rows (a set value makes every row equally long).',
         notifier = function(value)
-          grid.row_frames = value
-          grid.offset = grid.offset % value
+          -- The box also reports values set by the dialog itself: only a real change replaces the grid.
+          if value ~= row_length() then
+            grid = info.row_grid.even(value, grid.offset, grid.rows_per_beat, grid.frame_rate)
+            grid_changed()
+          end
+        end,
+      }
+    )
+    song_items[#song_items + 1] = Widgets.labeled(
+      vb,
+      'Rows per beat',
+      vb:valuebox {
+        id = 'rows_per_beat_box',
+        width = POPUP_WIDTH,
+        min = 2,
+        max = 8,
+        value = grid.rows_per_beat,
+        tooltip = 'Pattern rows per beat: 4 for straight sixteenths, 3 for shuffles and triplets. Found from how the '
+          .. 'notes repeat; sets the bars, the pattern length and the BPM.',
+        notifier = function(value)
+          grid.rows_per_beat = value
           grid_changed()
         end,
       }
@@ -255,15 +269,15 @@ function OptionsDialog.show(info, on_import, on_cancel)
           min = info.row_grid.min_seconds,
           max = info.row_grid.max_seconds,
           default = info.row_grid.seconds,
-          value = grid.seconds,
+          value = render_seconds,
           tooltip = 'How much of the song is played and imported at most. Longer takes longer to import and gives '
             .. 'more patterns.',
           notifier = function(value)
-            grid.seconds = math.floor(value + 0.5)
-            vb.views.render_length_text.text = ('%d s'):format(grid.seconds)
+            render_seconds = math.floor(value + 0.5)
+            vb.views.render_length_text.text = ('%d s'):format(render_seconds)
           end,
         },
-        vb:text { id = 'render_length_text', text = ('%d s'):format(grid.seconds), width = 40 },
+        vb:text { id = 'render_length_text', text = ('%d s'):format(render_seconds), width = 40 },
       }
     )
   end

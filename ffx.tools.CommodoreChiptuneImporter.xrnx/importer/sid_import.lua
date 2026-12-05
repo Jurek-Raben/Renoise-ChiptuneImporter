@@ -4,9 +4,10 @@
 -- default); filter, ring modulation, sync and further SID chips are reported, not converted.
 --
 -- Tempo: the row grid of the song is found before the options dialog (`SidGrid`, from the first ANALYSIS_SECONDS) and
--- can be corrected there. A pattern row is a row of the grid at 4 rows per beat: BPM = frame rate · 60 / (row frames ·
--- 4), phrase LPB = 4 · row frames (one phrase line per frame), song LPB 4, TPL = row frames (rows longer than 16
--- frames take several lines).
+-- can be corrected there. A pattern row is a row of the grid: BPM = frame rate · 60 / beat frames (rows per beat · row
+-- frames), song LPB = rows per beat · lines per row, TPL = frames per line, phrase LPB = beat frames (one phrase line
+-- per frame). Rows of fractional length (cycles of steps, e.g. 11/11/10 frames) round the phrase LPB: the phrases
+-- then run up to about 1 % off, the pattern stays exact.
 
 local Timing = require('ahx.timing')
 local SidCpu = require('sid.cpu')
@@ -68,7 +69,7 @@ end
 ---yields now and then.
 ---@param song SidSong
 ---@param subsong integer 1-based
----@return { row_frames: integer, offset: integer, frame_rate: number }
+---@return SidRowGrid
 function SidImport.analyze(song, subsong)
   song.grids = song.grids or {}
   local grid = song.grids[subsong]
@@ -76,10 +77,9 @@ function SidImport.analyze(song, subsong)
     local recording = SidRecorder.run(song.data, subsong - 1, ANALYSIS_SECONDS, function()
       ProcessSlicer.step('Detecting tempo...')
     end)
-    local row_frames, offset = SidGrid.find(recording.notes, recording.frame_rate)
-    grid = { row_frames = row_frames, offset = offset, frame_rate = recording.frame_rate }
+    grid = SidGrid.find(recording.notes, recording.frame_rate)
     song.grids[subsong] = grid
-    Util.log('SID song %d: row grid %d frames from frame %d at %.2f Hz', subsong, row_frames, offset, grid.frame_rate)
+    Util.log('SID song %d: row grid %s from frame %g', subsong, SidGrid.describe(grid), grid.offset)
   end
   return grid
 end
@@ -117,16 +117,20 @@ function SidImport.prepare(song, done)
   end)
 end
 
+-- Renoise's highest phrase LPB.
+local MAX_PHRASE_LPB = 256
+
 ---The timing plan of a row grid (see the top of this file).
----@param row_frames integer
----@param frame_rate number
+---@param grid SidRowGrid
 ---@return AhxTimingPlan
-local function plan_of(row_frames, frame_rate)
+local function plan_of(grid)
+  local beat_frames = SidGrid.beat_frames(grid)
+  local phrase_lpb = math.max(1, math.min(MAX_PHRASE_LPB, math.floor(beat_frames + 0.5)))
   return {
-    bpm = SidGrid.tempo(row_frames, frame_rate),
-    phrase_lpb = SidGrid.ROWS_PER_BEAT * row_frames,
-    speed_multiplier = frame_rate / 50,
-    exact = true,
+    bpm = SidGrid.tempo(grid),
+    phrase_lpb = phrase_lpb,
+    speed_multiplier = grid.frame_rate / 50,
+    exact = phrase_lpb == beat_frames,
   }
 end
 
@@ -142,16 +146,18 @@ function SidImport.dialog_info(song, file_name)
   return {
     title = 'Import SID Song',
     subtitle = ('%s – %s / %s'):format(Widgets.basename(file_name), header.title, header.author),
-    song_bpm = SidGrid.tempo(grid.row_frames, grid.frame_rate),
+    song_bpm = SidGrid.tempo(grid),
     row_name = 'row',
     filter = false,
     subsongs = { count = header.songs, start = start },
     row_grid = {
-      row_frames = grid.row_frames,
-      offset = grid.offset,
-      frame_rate = grid.frame_rate,
+      grid = SidGrid.copy(grid),
       maximum = SidGrid.MAXIMUM_ROW_FRAMES,
       tempo = SidGrid.tempo,
+      describe = SidGrid.describe,
+      row_frames = SidGrid.row_frames,
+      even = SidGrid.even,
+      copy = SidGrid.copy,
       seconds = MAX_SECONDS,
       min_seconds = MIN_RENDER_SECONDS,
       max_seconds = MAX_RENDER_SECONDS,
@@ -208,22 +214,32 @@ function SidImport.build_song(song, file_name, options)
 
   -- The row grid from the dialog (found there, maybe corrected), else found now.
   local grid = SidImport.analyze(song, song.subsong)
-  local row_frames = options.row_frames or grid.row_frames
-  local offset = (options.grid_offset or grid.offset) % row_frames
+  if options.row_grid then
+    grid = SidGrid.copy(options.row_grid)
+  end
   -- The first pattern line is the first beat of a bar: empty rows before it are left out, an upbeat gets empty rows
   -- before it so it ends where the first bar starts.
-  local phase, upbeat = SidGrid.bar_phase(recording, row_frames, offset)
+  local phase, upbeat = SidGrid.bar_phase(recording, grid)
   if phase > 0 then
     if upbeat then
-      offset = offset - (SidGrid.BAR_ROWS - phase) * row_frames
+      grid = SidGrid.shift(grid, phase - SidGrid.bar_rows(grid))
     else
-      offset = offset + phase * row_frames
+      grid = SidGrid.shift(grid, phase)
     end
     Util.log('SID: bars start on row %d of the grid (%s)', phase, upbeat and 'upbeat kept' or 'rows before left out')
   end
-  local plan = Timing.with_bpm(plan_of(row_frames, recording.frame_rate), options.target_bpm)
+  local plan = Timing.with_bpm(plan_of(grid), options.target_bpm)
   rns.transport.bpm = plan.bpm
-  Util.log('SID: rows of %d frames from frame %d (%g BPM)', row_frames, offset, plan.bpm)
+  Util.log(
+    'SID: %s from frame %g (%g BPM, phrase LPB %d)',
+    SidGrid.describe(grid),
+    grid.offset,
+    plan.bpm,
+    plan.phrase_lpb
+  )
+  if not plan.exact then
+    report('phrase timing rounded (rows of fractional length)')
+  end
 
   local played = SidWriter.write_instruments(recording, plan, report, options)
   local count = 0
@@ -232,8 +248,9 @@ function SidImport.build_song(song, file_name, options)
   end
   song.instrument_count = count
 
-  local sequence, converter, lines_per_row = SidWriter.patterns(recording, played, row_frames, offset, report)
-  local summary = PatternWriter.write(sequence, converter, plan, lines_per_row, row_frames)
+  local sequence, converter, lines_per_row = SidWriter.patterns(recording, played, grid, report)
+  -- The speed that gives LPB = rows per beat · lines per row and TPL = frames per line (see `Timing.for_speed`).
+  local summary = PatternWriter.write(sequence, converter, plan, lines_per_row, plan.phrase_lpb / grid.rows_per_beat)
   summary.unsupported = unsupported
 
   rns.selected_instrument_index = 1

@@ -69,6 +69,7 @@ end
 ---@field target_bpm number|nil song BPM of this import, nil = the song's own (depends on the song, so never saved)
 ---@field subsong integer|nil 1-based song of a file with several songs (C64 SID; never saved)
 ---@field render_seconds integer|nil C64 SID: how long the song is played and imported at most (never saved)
+---@field row_grid SidRowGrid|nil C64 SID: the row grid found or corrected in the options dialog (never saved)
 
 ---The saved options.
 ---@return AhxImportOptions

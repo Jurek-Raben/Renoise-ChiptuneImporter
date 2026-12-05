@@ -14,6 +14,7 @@ local Timing = require('ahx.timing')
 local SidCpu = require('sid.cpu')
 local SidWaves = require('sid.waves')
 local PaulaWriter = require('importer.paula_writer')
+local SidGrid = require('sid.grid')
 local PhraseSet = require('importer.phrase_set')
 local ProcessSlicer = require('importer.process_slicer')
 local Util = require('importer.util')
@@ -27,8 +28,8 @@ local MAX_WAVES = 96
 local MAX_PHRASES = PhraseSet.MAX_PHRASES
 -- Renoise holds at most 255 instruments.
 local MAX_INSTRUMENTS = 255
--- Rows per pattern.
-SidWriter.PATTERN_ROWS = 64
+-- Bars per pattern.
+SidWriter.PATTERN_BARS = 4
 
 ---Renoise pitch of an oscillator frequency: a cycle has SidWaves.CYCLE_LENGTH frames of the sample.
 ---@param frequency integer
@@ -333,36 +334,26 @@ function SidWriter.write_instruments(recording, plan, report, options)
   return played
 end
 
----The pattern lines of a row: the fewest lines per row whose length in frames divides the row and is at most 16 ticks
----(Renoise's highest TPL).
----@param row_frames integer
----@return integer lines_per_row
----@return integer line_frames
-function SidWriter.lines_per_row(row_frames)
-  for lines = 1, row_frames do
-    if row_frames % lines == 0 and row_frames / lines <= 16 then
-      return lines, row_frames / lines
-    end
-  end
-  return row_frames, 1
-end
-
----Pattern data of the recording on the row grid: PATTERN_ROWS rows per pattern from the grid offset on, a note with
----its phrase at every note start, on the line of its frame with the rest of the frame as delay.
+---Pattern data of the recording on the row grid: PATTERN_BARS bars per pattern from the grid offset on, a note with
+---its phrase at every note start, on the line of its position on the grid with the rest as delay (`SidGrid`).
 ---@param recording SidRecording
 ---@param played table<SidNote, table>
----@param row_frames integer frames per row
----@param offset integer 0-based frame of the grid
+---@param grid SidRowGrid
 ---@param report fun(name: string)
 ---@return table sequence { segments, loop_to, truncated }
 ---@return table converter with `convert(segment, index)`
 ---@return integer lines_per_row
-function SidWriter.patterns(recording, played, row_frames, offset, report)
-  local lines_per_row, line_frames = SidWriter.lines_per_row(row_frames)
-  local lines = SidWriter.PATTERN_ROWS * lines_per_row
-  local pattern_frames = lines * line_frames
+function SidWriter.patterns(recording, played, grid, report)
+  local lines_per_row, lines_per_step = SidGrid.lines(grid)
+  local lines = SidWriter.PATTERN_BARS * SidGrid.bar_rows(grid) * lines_per_row
+  -- Line of a frame on the grid (0-based, from the grid offset) and the rest as delay (0..255).
+  local function line_of(frame)
+    local position = SidGrid.step_position(grid, frame) * lines_per_step
+    local line = math.floor(position)
+    return line, math.floor((position - line) * 256)
+  end
   local sequence = { segments = {}, loop_to = nil, truncated = false }
-  local count = math.max(1, math.ceil((recording.frame_count - offset) / pattern_frames))
+  local count = math.max(1, math.ceil((line_of(recording.frame_count) + 1) / lines))
   if count > 1000 then
     count = 1000
     sequence.truncated = true
@@ -373,13 +364,14 @@ function SidWriter.patterns(recording, played, row_frames, offset, report)
   local uses_delay = false
   for _, note in ipairs(recording.notes) do
     local target = played[note]
-    -- Frames before the grid start go to its first line.
-    local frame = math.max(0, note.start - 1 - offset)
-    local segment = sequence.segments[math.floor(frame / pattern_frames) + 1]
+    -- The recorder counts frames from 1, the grid from 0. Frames before the grid start go to its first line.
+    local line_index, delay = line_of(note.start - 1)
+    if line_index < 0 then
+      line_index, delay = 0, 0
+    end
+    local segment = sequence.segments[math.floor(line_index / lines) + 1]
     if target and target.phrase and segment then
-      local in_pattern = frame % pattern_frames
-      local line = math.floor(in_pattern / line_frames) + 1
-      local delay = math.floor((in_pattern % line_frames) * 256 / line_frames)
+      local line = line_index % lines + 1
       local cells = segment.cells[note.voice]
       if cells[line] then
         report('notes closer than a pattern line (the later one is left out)')
