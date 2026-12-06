@@ -47,6 +47,8 @@ local MAX_PERIOD = 0x0d60
 ---@field lines table<integer, AhxPhraseLine>
 ---@field loop_start integer|nil
 ---@field loop_end integer|nil
+---@field transpose { base_note: integer, up: integer }|nil played transposed by the pattern note (SID/AY, set by
+---`SidWriter`): key tracking relative to `base_note`, at most `up` semitones higher
 
 ---@param value number
 ---@param low number

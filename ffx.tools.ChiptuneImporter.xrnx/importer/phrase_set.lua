@@ -119,9 +119,13 @@ local function collect_phrase(collector, data, limit)
   local previous_top_notes = {}
   collector.phrase_number = collector.phrase_number + 1
   local current = nil
+  -- A transposed phrase (SID/AY) plays its samples up to `up` semitones higher: the band limit is for the highest of
+  -- them, so lower transpositions lose their top harmonics (one sample serves all pitches of the phrase).
+  local up = data.transpose and data.transpose.up or 0
   for index = 1, data.number_of_lines do
     local line = data.lines[index]
     if line and line.sample_key then
+      local top = line.note + up
       if line.glide and current then
         -- A glide keeps the playing sample (no retrigger).
         line.sample_key = current.key
@@ -130,7 +134,7 @@ local function collect_phrase(collector, data, limit)
           line.sample_key = line.state_index .. ':' .. line.fine_index .. '#' .. collector.phrase_number
         end
         if collector.per_octave then
-          line.sample_key = line.sample_key .. '@' .. math.floor(line.note / 12)
+          line.sample_key = line.sample_key .. '@' .. math.floor(top / 12)
         end
         local first = collector.separate_first and index == 1
         if first then
@@ -144,7 +148,7 @@ local function collect_phrase(collector, data, limit)
             fine_index = line.fine_index,
             phrase = data,
             first = first,
-            top_note = line.note,
+            top_note = top,
           }
           by_key[line.sample_key] = current
           keys[#keys + 1] = current
@@ -153,7 +157,7 @@ local function collect_phrase(collector, data, limit)
       -- Highest note the sample is played at (band limit).
       if not current.locked then
         previous_top_notes[current] = previous_top_notes[current] or current.top_note
-        current.top_note = math.max(current.top_note, line.note)
+        current.top_note = math.max(current.top_note, top)
       end
     end
   end

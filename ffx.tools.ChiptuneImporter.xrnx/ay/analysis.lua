@@ -11,8 +11,11 @@
 --   frame, as Amaurote does), or when the pitch moves by a semitone or more to a pitch held STABLE_PITCH_FRAMES after
 --   one held as long (legato bass notes at one level, Saboteur 2; arpeggios, vibrato and slides change faster). Noise
 --   turning into a tone stays one note (a drum attack before the tone).
--- - Notes that play the same frames (tone, noise or buzzer, level within LEVEL_TOLERANCE) and the same pitches are one
---   instrument. Pitches count against the note's own main note, octaves folded: players flick a note an octave up on a
+-- - Notes that play the same frames (tone, noise or buzzer, the level course within LEVEL_TOLERANCE) and the same
+--   pitches are one instrument. Levels count against the note's own peak (unlike the TypeScript analysis): the writer
+--   puts every note's level into the pattern (`SidWriter`), so the same envelope at another level is the same
+--   instrument (the AY's levels are logarithmic, so a lower copy keeps its steps). Pitches count against the note's
+--   own main note, octaves folded: players flick a note an octave up on a
 --   beat of their own (Saboteur 2, Amaurote), and a vibrato runs freely too (Amaurote, channel C: about a semitone). So
 --   two notes need the same set of pitches, and at most PITCH_MISMATCH_SHARE of their frames may differ by more than
 --   PITCH_TOLERANCE; arpeggios of different chords still differ in their sets (Amaurote, channel B).
@@ -60,7 +63,7 @@ local NOTE_LEVEL_JUMP = 2
 local STABLE_PITCH_FRAMES = 3
 -- Share of frames with an envelope restart above which a player just rewrites register 13 every frame.
 local ENVELOPE_REWRITE_SHARE = 0.9
--- Two notes are one instrument when their levels differ by at most this ...
+-- Two notes are one instrument when their levels below their own peaks differ by at most this ...
 local LEVEL_TOLERANCE = 1
 -- ... and their pitches against their own main notes by at most this (semitones).
 local PITCH_TOLERANCE = 0.5
@@ -338,13 +341,22 @@ local function plays_alike(channels, first, second, main_midi)
   local first_count, second_count = 0, 0
   local pitched, mismatches = 0, 0
   local noise_frames, noise_difference = 0, 0
+  -- The peaks of the compared frames: levels count below them.
+  local first_peak, second_peak = 0, 0
+  for offset = 0, length - 1 do
+    first_peak = math.max(first_peak, first_frames[first.start + offset].level)
+    second_peak = math.max(second_peak, second_frames[second.start + offset].level)
+  end
   for offset = 0, length - 1 do
     local first_frame = first_frames[first.start + offset]
     local second_frame = second_frames[second.start + offset]
     if first_frame.sound ~= second_frame.sound then
       return false
     end
-    if math.abs(first_frame.level - second_frame.level) > LEVEL_TOLERANCE then
+    if
+      first_frame.sound
+      and math.abs((first_frame.level - first_peak) - (second_frame.level - second_peak)) > LEVEL_TOLERANCE
+    then
       return false
     end
     if first_frame.noise_octaves and second_frame.noise_octaves then
@@ -390,18 +402,18 @@ local function plays_alike(channels, first, second, main_midi)
   return true
 end
 
----"square arp v13": what an instrument plays, as AY files have no instrument names.
+---"square arp": what an instrument plays, as AY files have no instrument names. No level: its notes play at
+---different levels (the pattern carries them).
 ---@param channels AyChannelFrame[][]
 ---@param representative AyNote
 ---@return string
 local function instrument_name_of(channels, representative)
   local frames = channels[representative.voice]
   local sounds, seen = {}, {}
-  local lowest, highest, first_level = math.huge, -math.huge, nil
+  local lowest, highest = math.huge, -math.huge
   for index = representative.start, representative.sound_end - 1 do
     local frame = frames[index]
     if frame.sound then
-      first_level = first_level or frame.level
       local name = SOUND_NAMES[frame.sound]
       if not seen[name] then
         seen[name] = true
@@ -414,7 +426,7 @@ local function instrument_name_of(channels, representative)
     end
   end
   local arpeggio = highest - lowest >= 1 and ' arp' or ''
-  return ('%s%s v%d'):format(table.concat(sounds, ' '), arpeggio, first_level or 0)
+  return table.concat(sounds, ' ') .. arpeggio
 end
 
 ---Analyzes a raw recording.

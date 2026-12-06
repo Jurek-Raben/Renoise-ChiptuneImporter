@@ -31,6 +31,8 @@ local function make_sample(sample, name, fine_tune, only_velocity_zero)
   sample.loop_end = CYCLE
   sample.new_note_action = renoise.Sample.NEW_NOTE_ACTION_NOTE_CUT
   sample.fine_tune = fine_tune
+  -- Like the importer's default.
+  sample.interpolation_mode = renoise.Sample.INTERPOLATE_SINC
   local mapping = sample.sample_mapping
   mapping.base_note = C4
   mapping.note_range = { 0, 119 }
@@ -99,7 +101,7 @@ local pattern_index = rns.sequencer:insert_new_pattern_at(sequence_index)
 local pattern = rns.patterns[pattern_index]
 pattern:clear()
 pattern.name = 'Transpose test'
-pattern.number_of_lines = 8 * 8
+pattern.number_of_lines = 9 * 8
 local pattern_track = pattern:track(1)
 
 ---@param line_index integer 1-based
@@ -133,6 +135,7 @@ case(33, E4, test_number, 3) -- 4
 case(41, E4, test_number, 4) -- 5
 case(49, E4, test_number, 5) -- 6
 case(57, C5, test_number, 1) -- 7
+case(65, C5, ref_number) -- 8: reference C-5 without phrase (aliasing of the plain sample)
 
 local track = rns.tracks[1]
 track.visible_effect_columns = math.max(1, track.visible_effect_columns)
@@ -156,4 +159,6 @@ Case 5 (lines 28-2F)  E-4, phrase with 0GFF glide C-4 -> D-4 after 0.5 s:
                         555.6, then 623.6 (F#4) -> glides within the phrase transpose too
 Case 6 (lines 30-37)  E-4, phrase without key tracking (as the importer does now): 441.0 (control)
 Case 7 (lines 38-3F)  C-5, phrase "transpose, base C-4": 882.0
+Case 8 (lines 40-47)  reference C-5 without phrase: 882.0; sounds like case 7 -> the artifacts are the sample's
+                      aliasing, not the transposition
 ]]):format(sequence_index, ref_number - 1, test_number - 1))

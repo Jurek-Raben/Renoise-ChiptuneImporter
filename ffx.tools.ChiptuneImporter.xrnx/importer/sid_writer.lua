@@ -8,8 +8,10 @@
 -- with the phrase's volume (measured in Renoise 3.5.4: a pattern volume also scales phrase lines with a volume of
 -- their own, and a volume without note changes the playing phrase and lasts across its sample switches). Changes of
 -- the master volume during a note become such volumes without note. So notes that sound alike at different levels share
--- a phrase. Notes of an instrument with the same frames share a phrase, and a note whose frames start another note's
--- frames (volumes scaled alike) plays that note's phrase (the next note cuts it anyway). The patterns follow the song's
+-- a phrase. Notes that play one sample throughout and the same frames at another pitch share a phrase with key
+-- tracking "transpose" (the pattern note sets the pitch; measured exact in Renoise 3.5.4). Notes of an instrument with
+-- the same frames share a phrase, and a note whose frames start another note's frames (volumes scaled alike) plays
+-- that note's phrase (the next note cuts it anyway). The patterns follow the song's
 -- row grid (`SidGrid`), at twice its resolution when that places more notes on lines or loses less: every note
 -- start is a note with its phrase (0Zxx) on the line of its frame, the rest of the frame in the delay column. A note
 -- that falls silent before the next note of its voice ends there: its phrase stops one silent frame later with a
@@ -128,6 +130,53 @@ local function trim_silence(frames, length)
     frames[index] = nil
   end
   return last
+end
+
+---The Renoise note a note's phrase is triggered with: its first sounding pitch, rounded.
+---@param frames table[]
+---@return integer
+local function trigger_note_of(frames)
+  local first_pitch = frames[1].pitch
+  for _, frame in ipairs(frames) do
+    if frame.state then
+      first_pitch = frame.pitch
+      break
+    end
+  end
+  return math.max(0, math.min(119, math.floor(first_pitch + 0.5)))
+end
+
+---A key of a note's frames relative to its trigger note, for notes that can share a phrase across pitches (key
+---tracking "transpose"): all frames with a sound play the same sample state, and all pitches have the same fraction of
+---a semitone at the finest fine tune (pitch jumps by whole semitones are glides in the phrase, which keep the sample).
+---Notes that switch samples (waveform, pulse width, fine tune: vibrato, slides) cannot share: the phase-continuous
+---sample offsets (0Sxx) of their phrase depend on the absolute pitch.
+---@param frames table[] normalized (`volume`)
+---@param trigger_note integer
+---@return string|nil key nil when the note switches samples
+---@return integer lowest rounded pitch of the frames
+---@return integer highest rounded pitch of the frames
+local function relative_key(frames, trigger_note)
+  local steps = PhraseSet.FINE_STEPS_PER_SEMITONE
+  local state, fraction = nil, nil
+  local low, high = 119, 0
+  local parts = {}
+  for index, frame in ipairs(frames) do
+    local steps_pitch = math.floor(frame.pitch * steps + 0.5)
+    if frame.state then
+      if (state and frame.state ~= state) or (fraction and steps_pitch % steps ~= fraction) then
+        return nil, 0, 0
+      end
+      state, fraction = frame.state, steps_pitch % steps
+    end
+    local rounded = math.floor(frame.pitch + 0.5)
+    low, high = math.min(low, rounded), math.max(high, rounded)
+    parts[index] = ('%s/%d/%d'):format(frame.state or '-', steps_pitch - trigger_note * steps, frame.volume)
+  end
+  if not state then
+    return nil, 0, 0
+  end
+  return table.concat(parts, ';'), low, high
 end
 
 ---A key of a note's frames (pitch to 1/100 semitone).
@@ -267,14 +316,7 @@ local function build_instrument(target, name, number, entries, plan, report, opt
     -- The last frame holds: a two-line loop when audible, a note-off when silent (see `PhraseBuilder`).
     entry.simulation = { frames = entry.frames, loop_start = #entry.frames, loop_end = #entry.frames }
     entry.state_view = { states = state_set.states, frame_states = frame_states }
-    local first_pitch = entry.frames[1].pitch
-    for _, frame in ipairs(entry.frames) do
-      if frame.state then
-        first_pitch = frame.pitch
-        break
-      end
-    end
-    entry.trigger_note = math.max(0, math.min(119, math.floor(first_pitch + 0.5)))
+    entry.trigger_note = trigger_note_of(entry.frames)
     variants[index] = { key = tostring(index), note = entry.trigger_note, uses = entry.uses, entry = entry }
   end
 
@@ -293,7 +335,7 @@ local function build_instrument(target, name, number, entries, plan, report, opt
     end,
     build_variant = function(variant, fine_steps)
       local entry = variant.entry
-      return PaulaWriter.phrase(
+      local data = PaulaWriter.phrase(
         entry.simulation,
         entry.state_view,
         entry.trigger_note,
@@ -305,6 +347,11 @@ local function build_instrument(target, name, number, entries, plan, report, opt
           return frame.pitch
         end
       )
+      if entry.transpose_up then
+        -- Notes at other pitches play this phrase transposed (`PhraseWriter`, band limit in `PhraseSet`).
+        data.transpose = { base_note = entry.trigger_note, up = entry.transpose_up }
+      end
+      return data
     end,
     describe = source.describe,
   })
@@ -341,27 +388,48 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
 
   local played = {}
   local number = 0
-  local note_count, phrase_count = 0, 0
+  local note_count, phrase_count, transposed_count = 0, 0, 0
   for _, instrument_key in ipairs(order) do
     ProcessSlicer.step(('Instrument %d of %d'):format(number + 1, #order))
-    -- Distinct note recordings (volumes normalized, silence at the end cut), longest first; shorter ones that start a
-    -- longer one share it. Every note keeps its level and where it falls silent for the pattern.
+    -- Distinct note recordings (volumes normalized, silence at the end cut), longest first; notes with the same frames
+    -- at another pitch share a phrase transposed (`relative_key`), shorter ones that start a longer one share it.
+    -- Every note keeps its level and where it falls silent for the pattern.
     local recordings = {}
     for _, note in ipairs(groups[instrument_key]) do
       local frames = source.note_frames(recording, note, options.tuning)
       local peak = normalize(frames)
       local silent_at = trim_silence(frames, note.length)
-      recordings[#recordings + 1] = { note = note, frames = frames, peak = peak, silent_at = silent_at }
+      local trigger_note = trigger_note_of(frames)
+      local relative, low, high = relative_key(frames, trigger_note)
+      recordings[#recordings + 1] = {
+        note = note,
+        frames = frames,
+        peak = peak,
+        silent_at = silent_at,
+        trigger_note = trigger_note,
+        relative = relative,
+        low = low,
+        high = high,
+      }
     end
     note_count = note_count + #recordings
     table.sort(recordings, function(a, b)
       return #a.frames > #b.frames
     end)
-    local kept, by_key = {}, {}
+    local kept, by_key, by_relative = {}, {}, {}
     for _, entry in ipairs(recordings) do
       local key = frames_key(entry.frames)
       local shared = by_key[key]
       entry.level = entry.peak
+      if not shared and entry.relative then
+        local candidate = by_relative[entry.relative]
+        local shift = candidate and entry.trigger_note - candidate.trigger_note
+        if candidate and candidate.low + shift >= 0 and candidate.high + shift <= 119 then
+          shared = candidate
+          entry.transposed = true
+          candidate.transpose_up = math.max(candidate.transpose_up or 0, shift)
+        end
+      end
       if not shared then
         for _, candidate in ipairs(kept) do
           local level = prefix_level(candidate, entry)
@@ -381,6 +449,9 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
         entry.first = entry.note.start
         kept[#kept + 1] = entry
         by_key[key] = entry
+        if entry.relative and not by_relative[entry.relative] then
+          by_relative[entry.relative] = entry
+        end
       end
     end
     -- An instrument with more distinct notes than phrases is split into several Renoise instruments (parts) of up to
@@ -434,6 +505,9 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
         phrase_count = phrase_count + #part
         for index, entry in ipairs(part) do
           entry.target = { instrument = number, phrase = variant_index[tostring(index)], note = entry.trigger_note }
+          if entry.transpose_up then
+            transposed_count = transposed_count + 1
+          end
         end
       end
     end
@@ -450,17 +524,25 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
       local own = entry.shared or entry
       local target = own.target or (own.trigger_note and by_note[own.trigger_note]) or first_target
       if target and not own.silent then
+        -- A note sharing a phrase transposed plays it at its own pitch.
+        local transposed = entry.transposed and target == own.target
         played[entry.note] = {
           instrument = target.instrument,
           phrase = target.phrase,
-          note = target.note,
+          note = transposed and entry.trigger_note or target.note,
           level = entry.level,
           silent_at = entry.silent_at,
         }
       end
     end
   end
-  Util.log('%s: %d notes play %d phrases', source.label, note_count, phrase_count)
+  Util.log(
+    '%s: %d notes play %d phrases (%d of them transposed)',
+    source.label,
+    note_count,
+    phrase_count,
+    transposed_count
+  )
   return played
 end
 

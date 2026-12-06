@@ -55,7 +55,14 @@ local function insert_phrase(instrument, index, data, phrase_lpb, name)
   phrase.instrument_column_visible = true
   phrase.volume_column_visible = true
   phrase.visible_effect_columns = 1
-  phrase.key_tracking = renoise.InstrumentPhrase.KEY_TRACKING_NONE
+  if data.transpose then
+    -- Shared by notes at several pitches (SID/AY): the pattern note transposes the phrase relative to its base note
+    -- (measured in Renoise 3.5.4 for phrases selected with 0Zxx: exact, sample fine tune and glides kept).
+    phrase.key_tracking = renoise.InstrumentPhrase.KEY_TRACKING_TRANSPOSE
+    phrase.base_note = data.transpose.base_note
+  else
+    phrase.key_tracking = renoise.InstrumentPhrase.KEY_TRACKING_NONE
+  end
 
   write_lines(phrase, data)
 
