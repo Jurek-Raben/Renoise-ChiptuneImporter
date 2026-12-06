@@ -1,15 +1,15 @@
 -- Finds a vibrato in the pitches of a recorded note, so the writer can play it as pattern vibrato 0Vxy and give the
--- note's phrase a steady pitch (`SidWriter`, used for AY songs). No Renoise API.
+-- note's phrase a steady pitch (`SidWriter`, SID and AY). No Renoise API.
 --
--- A vibrato here: after the note's first pitch (held or not), the pitch swings periodically around a center (at least
--- MIN_CROSSINGS crossings of it, periods within PERIOD_TOLERANCE) up to the end of the note, close to a sine
--- (FIT_TOLERANCE; chip vibratos are mostly triangles). Players swing around the note (Dark Fusion, channel C: a delay,
--- then ±0.3..1.7 semitones) or to one side of it (Saboteur 2, channel A: 0, 0, -a, -2a, -a every 5 frames): the center
--- is the middle of the swing, the note's first pitch has to lie within it. Octave flicks during the vibrato (Dark
--- Fusion: every other frame an octave up) are folded out: the swing is measured against the nearest octave of the first
--- pitch, scaled by 2^-octave (players add a period change, an octave up that is twice as many semitones), and the
--- octaves stay in the phrase. Slides, arpeggios and vibratos that stop before the end of the note are
--- not taken; they stay in the phrase.
+-- A vibrato here: from the note's first pitch or from a hold after a pitch change (a slide into the note, Last Ninja 3,
+-- channel 2), the pitch swings periodically around a center (at least MIN_CROSSINGS crossings of it, periods within
+-- PERIOD_TOLERANCE) up to the end of the note, close to a sine (FIT_TOLERANCE; chip vibratos are mostly triangles).
+-- Players swing around the note (Dark Fusion, channel C: a delay, then ±0.3..1.7 semitones) or to one side of it
+-- (Saboteur 2, channel A: 0, 0, -a, -2a, -a every 5 frames): the center is the middle of the swing, the held pitch has
+-- to lie within it. Octave flicks during the vibrato (Dark Fusion: every other frame an octave up) are folded out: the
+-- swing is measured against the nearest octave of the held pitch, scaled by 2^-octave (players add a period change, an
+-- octave up that is twice as many semitones), and the octaves stay in the phrase. Arpeggios and vibratos that stop
+-- before the end of the note are not taken; they stay in the phrase.
 
 local SidVibrato = {}
 
@@ -27,20 +27,22 @@ local FIT_TOLERANCE = 0.4
 -- The first pitch may lie this far outside the swing (semitones, a fine tune step).
 local EDGE_TOLERANCE = 1 / 16
 local OCTAVE = 12
+-- Fewest frames of a vibrato.
+local MIN_FRAMES = 6
 
 ---@class SidVibratoInfo
 ---@field start integer 1-based frame of the first crossing of the center: the phrase is steady from here on
 ---@field rate number cycles per frame
 ---@field depth number peak deviation from the center in semitones
----@field center number pitch offset of the center from the first pitch (semitones)
----@field octaves integer[] octave of every frame against the first pitch (folded out of the swing)
+---@field pitch number the center (the pitch the phrase holds from `start` on)
+---@field octaves integer[] octave of every frame from `start` on against the center (folded out of the swing)
 
----The vibrato of a note's pitches, or nil.
----@param pitches number[] pitch per frame from the note's first sounding frame to its last one
----@return SidVibratoInfo|nil
-function SidVibrato.find(pitches)
+---The vibrato of pitches that swing from their first pitch on (see the top of the file), or nil.
+---@param pitches number[]
+---@return table|nil { start, rate, depth, center (offset from the first pitch), octaves }
+local function swing_of(pitches)
   local count = #pitches
-  if count < 6 then
+  if count < MIN_FRAMES then
     return nil
   end
   local base = pitches[1]
@@ -126,6 +128,43 @@ function SidVibrato.find(pitches)
   end
 
   return { start = first, rate = 1 / (2 * half), depth = depth, center = center, octaves = octaves }
+end
+
+---The vibrato of a note's pitches, or nil. It may begin after other pitches: SID leads slide into a note and hold it
+---before the vibrato (Last Ninja 3, channel 2), so after the note's first pitch every hold that follows a pitch change
+---is tried as the vibrato's first pitch.
+---@param pitches number[] pitch per frame from the note's first sounding frame to its last one
+---@return SidVibratoInfo|nil
+function SidVibrato.find(pitches)
+  local count = #pitches
+  for from = 1, count - MIN_FRAMES + 1 do
+    local holds = from == 1
+      or (
+        math.abs(pitches[from + 1] - pitches[from]) <= MIN_DEPTH
+        and math.abs(pitches[from] - pitches[from - 1]) > MIN_DEPTH
+      )
+    if holds then
+      local part = {}
+      for index = from, count do
+        part[#part + 1] = pitches[index]
+      end
+      local swing = swing_of(part)
+      if swing then
+        local octaves = {}
+        for index = swing.start, #part do
+          octaves[from + index - 1] = swing.octaves[index]
+        end
+        return {
+          start = from + swing.start - 1,
+          rate = swing.rate,
+          depth = swing.depth,
+          pitch = pitches[from] + swing.center,
+          octaves = octaves,
+        }
+      end
+    end
+  end
+  return nil
 end
 
 return SidVibrato

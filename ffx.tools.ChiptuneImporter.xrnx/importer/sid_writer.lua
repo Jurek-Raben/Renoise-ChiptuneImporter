@@ -16,10 +16,10 @@
 -- start is a note with its phrase (0Zxx) on the line of its frame, the rest of the frame in the delay column. A note
 -- that falls silent before the next note of its voice ends there: its phrase stops one silent frame later with a
 -- note-off, and the pattern gets a note-off at the same time (so notes that differ only in the silence after them
--- share a phrase, and the pattern shows the note's length). For a source with `vibrato` (AY), a vibrato of a note that
--- plays one sample throughout (`SidVibrato`) goes into the pattern as 0Vxy on every line (measured in Renoise 3.5.4:
--- x · 0.0807 cycles per line, y/8 semitone, a sine); the phrase holds the vibrato's center from its first crossing on,
--- so such notes can share a phrase transposed.
+-- share a phrase, and the pattern shows the note's length). For a source with `vibrato` (SID, AY), a vibrato of a note
+-- that plays one sample from the vibrato on (`SidVibrato`) goes into the pattern as 0Vxy on every line (measured in
+-- Renoise 3.5.4: x · 0.0807 cycles per line, y/8 semitone, a sine); the phrase holds the vibrato's center from its
+-- first crossing on, so such notes can share a phrase transposed.
 
 local bit = require('bit')
 
@@ -187,25 +187,22 @@ local function relative_key(frames, trigger_note)
   return table.concat(parts, ';'), low, high
 end
 
----Finds a vibrato in a note that plays one sample state throughout (`SidVibrato`) and gives its frames the vibrato's
----center from its first crossing on (octave flicks kept): the pattern plays the vibrato (0Vxy). Notes that switch
----samples keep their pitches (the phase-continuous sample offsets of their phrase follow the absolute pitch).
+---Finds a vibrato in a note that plays one sample state from the vibrato on (`SidVibrato`) and gives its frames the
+---vibrato's center from its first crossing on (octave flicks kept): the pattern plays the vibrato (0Vxy). Notes that
+---switch samples during the vibrato (pulse width modulation) keep their pitches: the phase-continuous sample offsets
+---(0Sxx) of their phrase follow the phrase's pitch, which the pattern vibrato would leave.
 ---@param frames table[]
 ---@return table|nil vibrato { start, last (0-based frames of the note; last nil when it sounds to the end of its
 ---frames), rate (cycles per frame), depth (semitones) }
 local function take_vibrato(frames)
-  local state, first, last = nil, nil, nil
+  local first, last = nil, nil
   for index, frame in ipairs(frames) do
     if frame.state then
-      if state and frame.state ~= state then
-        return nil
-      end
-      state = frame.state
       first = first or index
       last = index
     end
   end
-  if not state then
+  if not first then
     return nil
   end
   local pitches = {}
@@ -216,11 +213,21 @@ local function take_vibrato(frames)
   if not vibrato then
     return nil
   end
-  local base = pitches[1]
+  -- One sample state from the vibrato on (an attack in another waveform before it is fine: Last Ninja 3).
   local start = first + vibrato.start - 1
+  local state = nil
+  for index = start, last do
+    local frame_state = frames[index].state
+    if frame_state then
+      if state and frame_state ~= state then
+        return nil
+      end
+      state = frame_state
+    end
+  end
   for index = start, #frames do
     local octave = vibrato.octaves[math.min(index, last) - first + 1]
-    frames[index].pitch = math.max(0, math.min(119, base + vibrato.center + 12 * octave))
+    frames[index].pitch = math.max(0, math.min(119, vibrato.pitch + 12 * octave))
   end
   return {
     start = start - 1,
@@ -332,6 +339,7 @@ local SID_SOURCE = {
     return ('SID %02d %s'):format(number, key:sub(1, 4))
   end,
   label = 'SID',
+  vibrato = true,
 }
 
 ---Fills a Renoise instrument with the samples and phrases of note recordings (one phrase each).

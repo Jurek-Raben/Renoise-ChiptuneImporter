@@ -2,7 +2,7 @@
 <RenoiseScriptingTool doc_version="0">
   <ApiVersion>6.2</ApiVersion>
   <Id>ffx.tools.ChiptuneImporter</Id>
-  <Version>0.12</Version>
+  <Version>0.13</Version>
   <Author>Jurek Raben, Claude</Author>
   <Name>Chiptune Importer</Name>
   <Category>Import</Category>
