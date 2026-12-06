@@ -12,7 +12,9 @@
 --   before and after, and the two pitches lie at least LEGATO_STEP apart (legato bass notes at one level, Saboteur 2).
 --   Arpeggios change faster; vibrato and slides never hold a pitch (a vibrato around the middle between two semitones
 --   held each rounded semitone for 3 frames and started a note every 3 frames, Zynaps channel C; so did slow slides).
---   Noise turning into a tone stays one note (a drum attack before the tone).
+--   Noise turning into a tone stays one note (a drum attack before the tone). A tone turning into noise again within
+--   NOISE_ALTERNATION_FRAMES of the last noise frame stays one note too: the drums of Ghosts'n Goblins alternate noise
+--   and tone every frame, which started a note every 2 frames and gave a row grid of 2-frame steps.
 -- - A rising level starts a note only at the beginning of the rise, and at the frame before it when the level fell into
 --   that frame and it already plays another sound or rounded pitch than the frame before: Zynaps attacks with levels 4,
 --   8, 12 at the new pitch after a note at 12, which split every note into the 4 at the end of the note before, a note
@@ -64,6 +66,8 @@ local TRIANGLE_SHAPES = { [10] = true, [14] = true }
 -- An envelope faster than this is heard as a tone (the buzzer), not as a volume curve.
 local BUZZER_MINIMUM_HZ = 30
 
+-- Noise again within this many frames of the last noise frame stays in the note (see the top of the file).
+local NOISE_ALTERNATION_FRAMES = 2
 -- Level jump (amplitude steps) that starts a note (see the top of the file).
 local NOTE_LEVEL_JUMP = 2
 -- Frames a pitch has to hold before and after a legato note change (see the top of the file) ...
@@ -244,9 +248,15 @@ local function notes_of_channel(frames, raw, voice, envelope_restarts_count)
       starts[#starts + 1] = index
     end
   end
+  local last_noise = nil
   for index, frame in ipairs(frames) do
     if frame.sound then
       local previous = frames[index - 1]
+      -- Noise soon after the last noise frame belongs to the same drum (see the top of the file).
+      local noise_turn = frame.sound == 'noise'
+        and previous
+        and previous.sound ~= 'noise'
+        and not (last_noise and index - last_noise <= NOISE_ALTERNATION_FRAMES)
       local before = frames[index - 2]
       local legato = false
       if frame.midi and previous and previous.midi then
@@ -258,7 +268,7 @@ local function notes_of_channel(frames, raw, voice, envelope_restarts_count)
       if
         not previous
         or not previous.sound
-        or (frame.sound == 'noise' and previous.sound ~= 'noise')
+        or noise_turn
         or (envelope_restarts_count and envelope_mode and raw[index].envelope_restarted)
         or legato
       then
@@ -273,6 +283,9 @@ local function notes_of_channel(frames, raw, voice, envelope_restarts_count)
             and (previous.sound ~= before.sound or rounded_pitch(previous) ~= rounded_pitch(before))
           add_start(trough and index - 1 or index)
         end
+      end
+      if frame.sound == 'noise' then
+        last_noise = index
       end
     end
   end
