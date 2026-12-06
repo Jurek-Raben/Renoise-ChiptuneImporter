@@ -39,7 +39,6 @@ local ANALYSIS_SECONDS = 60
 local MAX_PHRASE_LPB = 256
 -- Base note of the samples, see `SampleWriter`.
 local BASE_NOTE = 48
-local VOLUME_MAXIMUM = 64
 
 local MACHINE_NAMES = { cpc = 'Amstrad CPC', spectrum = 'ZX Spectrum 128', unknown = 'unknown machine' }
 
@@ -229,7 +228,8 @@ end
 local noise_buffer = nil
 
 ---The AY chip for `SidWriter`: a phrase frame per recorded frame, the sound as sample state, its rate as pitch, the
----level through the volume table as volume.
+---level through the volume table as amplitude (the writer splits it into the note's level in the pattern and the
+---course in the phrase). The AY has no master volume.
 ---@type NoteSource
 local AY_SOURCE = {
   note_frames = function(recording, note, tuning)
@@ -248,7 +248,7 @@ local AY_SOURCE = {
       frames[#frames + 1] = {
         state = key,
         pitch = math.max(0, math.min(119, pitch)),
-        volume = key and math.floor(AyWaves.VOLUME_TABLE[frame.level] * VOLUME_MAXIMUM + 0.5) or 0,
+        level = key and AyWaves.VOLUME_TABLE[frame.level] or 0,
         restart = offset == 0,
       }
     end
@@ -366,7 +366,7 @@ function AyImport.build_song(song, file_name, options)
   end
   song.instrument_count = count
 
-  local sequence, converter, lines_per_row = SidWriter.patterns(recording, played, grid, report)
+  local sequence, converter, lines_per_row = SidWriter.patterns(recording, played, grid, report, AY_SOURCE)
   local summary = PatternWriter.write(sequence, converter, plan, lines_per_row, plan.phrase_lpb / grid.rows_per_beat)
   summary.unsupported = unsupported
 

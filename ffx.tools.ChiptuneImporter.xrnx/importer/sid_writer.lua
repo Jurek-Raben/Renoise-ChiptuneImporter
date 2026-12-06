@@ -3,10 +3,18 @@
 --
 -- Every note becomes a phrase from its recorded frames (phase 1): the waveform and pulse width of every frame select a
 -- sample (one cycle of the waveform, phase kept across waveform changes like the oscillator), the frequency is the
--- exact pitch, envelope level · master volume the volume. Notes of an instrument with the same frames share a phrase,
--- and a note whose frames start another note's frames plays that note's phrase (the next note cuts it anyway). The
--- patterns follow the song's row grid (`SidGrid`): every note start is a note with its phrase (0Zxx) on the line of its
--- frame, the rest of the frame in the delay column.
+-- exact pitch. The volume is split: the phrase holds the course of the note's envelope level, normalized to its peak,
+-- and the pattern holds the level of the note (its peak · master volume) in the volume column, which Renoise multiplies
+-- with the phrase's volume (measured in Renoise 3.5.4: a pattern volume also scales phrase lines with a volume of
+-- their own, and a volume without note changes the playing phrase and lasts across its sample switches). Changes of
+-- the master volume during a note become such volumes without note. So notes that sound alike at different levels share
+-- a phrase. Notes of an instrument with the same frames share a phrase, and a note whose frames start another note's
+-- frames (volumes scaled alike) plays that note's phrase (the next note cuts it anyway). The patterns follow the song's
+-- row grid (`SidGrid`), at twice its resolution when that places more notes on lines or loses less: every note
+-- start is a note with its phrase (0Zxx) on the line of its frame, the rest of the frame in the delay column. A note
+-- that falls silent before the next note of its voice ends there: its phrase stops one silent frame later with a
+-- note-off, and the pattern gets a note-off at the same time (so notes that differ only in the silence after them
+-- share a phrase, and the pattern shows the note's length).
 
 local bit = require('bit')
 
@@ -30,8 +38,19 @@ local MAX_WAVES = 96
 local MAX_PHRASES = PhraseSet.MAX_PHRASES
 -- Renoise holds at most 255 instruments.
 local MAX_INSTRUMENTS = 255
--- Bars per pattern.
+-- Bars per pattern (fewer when they exceed MAX_PATTERN_LINES).
 SidWriter.PATTERN_BARS = 4
+local MAX_PATTERN_LINES = 512
+-- Pattern lines per line of the row grid when that places more notes exactly on a line (notes between the grid's
+-- lines) or the grid's own lines lose notes (two starts on one line of a voice) or volume changes (several on one
+-- line).
+SidWriter.FINE_LINE_FACTOR = 2
+-- Phrase volume of a note's peak (the phrase writer doubles it to 0x80).
+local VOLUME_STEPS = 64
+-- Steps of the normalized phrase volume a note may differ by from a longer note's phrase it plays (rounding).
+local VOLUME_TOLERANCE = 1
+-- Highest pattern volume.
+local PATTERN_VOLUME_MAXIMUM = 0x80
 
 ---Renoise pitch of an oscillator frequency: a cycle has SidWaves.CYCLE_LENGTH frames of the sample.
 ---@param frequency integer
@@ -50,7 +69,7 @@ end
 ---@param recording SidRecording
 ---@param note SidNote
 ---@param tuning integer
----@return table[] frames { state, pitch, volume, restart }
+---@return table[] frames { state, pitch, level, restart }
 local function note_frames(recording, note, tuning)
   local frames = {}
   local voice_frames = recording.frames[note.voice]
@@ -64,18 +83,51 @@ local function note_frames(recording, note, tuning)
     end
     pitch = pitch or last_pitch or 48
     last_pitch = pitch
-    local volume = 0
-    if key then
-      volume = math.floor(frame.level * 64 / 255 * frame.volume / 15 + 0.5)
-    end
+    -- The envelope only: the master volume goes into the pattern (`SID_SOURCE.master`).
     frames[#frames + 1] = {
       state = key,
       pitch = math.max(0, math.min(119, pitch)),
-      volume = volume,
+      level = key and frame.level / 255 or 0,
       restart = offset == 0,
     }
   end
   return frames
+end
+
+---Sets the phrase volume (0..VOLUME_STEPS) of a note's frames: their level normalized to the note's peak.
+---@param frames table[] with `level` (0..1)
+---@return number peak level of the note (0 when silent)
+local function normalize(frames)
+  local peak = 0
+  for _, frame in ipairs(frames) do
+    peak = math.max(peak, frame.level)
+  end
+  for _, frame in ipairs(frames) do
+    frame.volume = peak > 0 and math.floor(frame.level / peak * VOLUME_STEPS + 0.5) or 0
+  end
+  return peak
+end
+
+---Cuts the silence at the end of a note's frames down to one silent frame (the phrase ends there with a note-off) and
+---returns where the note falls silent for good, for a note-off in the pattern. Silence inside the note stays; a silent
+---note and a note longer than its frames (MAX_NOTE_FRAMES, the rest is not known to be silent) are kept as they are.
+---@param frames table[] normalized (`volume`)
+---@param length integer frames of the note
+---@return integer|nil offset 0-based frame of the note where it falls silent, nil when it sounds to its end
+local function trim_silence(frames, length)
+  local last = 0
+  for index, frame in ipairs(frames) do
+    if frame.volume > 0 then
+      last = index
+    end
+  end
+  if last == 0 or last >= #frames or #frames < length then
+    return nil
+  end
+  for index = #frames, last + 2, -1 do
+    frames[index] = nil
+  end
+  return last
 end
 
 ---A key of a note's frames (pitch to 1/100 semitone).
@@ -89,25 +141,54 @@ local function frames_key(frames)
   return table.concat(parts, ';')
 end
 
----@param longer table[]
----@param shorter table[]
----@return boolean
-local function starts_with(longer, shorter)
-  if #shorter > #longer then
-    return false
+---When a note's frames begin like a longer note's (same states and pitches, volumes scaled alike), the pattern level
+---(0..1) at which the longer note's phrase plays the shorter note: a note cut during its attack peaks lower than the
+---longer note, so its normalized volumes are compared at the scale of the longer note's volume at the shorter note's
+---peak.
+---@param longer { frames: table[], peak: number }
+---@param shorter { frames: table[], peak: number }
+---@return number|nil level nil when the frames differ
+local function prefix_level(longer, shorter)
+  if #shorter.frames > #longer.frames then
+    return nil
   end
-  for index, frame in ipairs(shorter) do
-    local other = longer[index]
-    if other.state ~= frame.state or other.volume ~= frame.volume or math.abs(other.pitch - frame.pitch) > 0.005 then
-      return false
+  local reference = nil
+  if shorter.peak > 0 then
+    for index, frame in ipairs(shorter.frames) do
+      if frame.volume == VOLUME_STEPS then
+        reference = longer.frames[index].volume
+        break
+      end
+    end
+    if not reference or reference == 0 then
+      return nil
     end
   end
-  return true
+  for index, frame in ipairs(shorter.frames) do
+    local other = longer.frames[index]
+    if other.state ~= frame.state or math.abs(other.pitch - frame.pitch) > 0.005 then
+      return nil
+    end
+    -- A silent note plays the phrase at level 0.
+    if reference and math.abs(other.volume * VOLUME_STEPS / reference - frame.volume) > VOLUME_TOLERANCE then
+      return nil
+    end
+  end
+  if not reference then
+    return 0
+  end
+  local level = shorter.peak * VOLUME_STEPS / reference
+  if level > 1 then
+    return nil
+  end
+  return level
 end
 
 ---@class NoteSource
 ---@field note_frames fun(recording: table, note: table, tuning: integer): table[] the phrase frames of a note
----{ state (key or nil when silent), pitch, volume (0..64), restart }, at most MAX_NOTE_FRAMES
+---{ state (key or nil when silent), pitch, level (0..1, amplitude), restart }, at most MAX_NOTE_FRAMES
+---@field master (fun(recording: table, voice: integer, frame: integer): number)|nil volume (0..1) of the whole chip in
+---a frame, applied in the pattern; nil = always full
 ---@field make_state fun(frame: table, index: integer): PaulaState the sample state of a frame's key
 ---@field describe fun(state: PaulaState): string sample name
 ---@field instrument_name fun(recording: table, number: integer, key: string): string
@@ -117,6 +198,10 @@ end
 ---@type NoteSource
 local SID_SOURCE = {
   note_frames = note_frames,
+  master = function(recording, voice, frame)
+    local state = recording.frames[voice][frame]
+    return state and state.volume / 15 or nil
+  end,
   make_state = function(frame, index)
     if frame.state == 'noise' then
       return PaulaWriter.noise_state('noise', SidWaves.noise())
@@ -231,7 +316,9 @@ end
 ---@param report fun(name: string)
 ---@param options AhxImportOptions
 ---@param source NoteSource|nil the chip (the C64 SID when nil)
----@return table<SidNote, { instrument: integer, phrase: integer, note: integer }> what every note plays
+---@return table<SidNote, table> what every note plays { instrument, phrase, note, level, silent_at }: the level
+---(0..1, without the master volume) of the phrase's volume and the 0-based frame of the note where it falls silent for
+---good (nil when it sounds to its end)
 function SidWriter.write_instruments(recording, plan, report, options, source)
   source = source or SID_SOURCE
   local rns = renoise.song()
@@ -254,13 +341,19 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
 
   local played = {}
   local number = 0
+  local note_count, phrase_count = 0, 0
   for _, instrument_key in ipairs(order) do
     ProcessSlicer.step(('Instrument %d of %d'):format(number + 1, #order))
-    -- Distinct note recordings, longest first; shorter ones that start a longer one share it.
+    -- Distinct note recordings (volumes normalized, silence at the end cut), longest first; shorter ones that start a
+    -- longer one share it. Every note keeps its level and where it falls silent for the pattern.
     local recordings = {}
     for _, note in ipairs(groups[instrument_key]) do
-      recordings[#recordings + 1] = { note = note, frames = source.note_frames(recording, note, options.tuning) }
+      local frames = source.note_frames(recording, note, options.tuning)
+      local peak = normalize(frames)
+      local silent_at = trim_silence(frames, note.length)
+      recordings[#recordings + 1] = { note = note, frames = frames, peak = peak, silent_at = silent_at }
     end
+    note_count = note_count + #recordings
     table.sort(recordings, function(a, b)
       return #a.frames > #b.frames
     end)
@@ -268,10 +361,13 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
     for _, entry in ipairs(recordings) do
       local key = frames_key(entry.frames)
       local shared = by_key[key]
+      entry.level = entry.peak
       if not shared then
         for _, candidate in ipairs(kept) do
-          if starts_with(candidate.frames, entry.frames) then
+          local level = prefix_level(candidate, entry)
+          if level then
             shared = candidate
+            entry.level = level
             break
           end
         end
@@ -335,6 +431,7 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
         target.volume = math.db2lin(PhraseSet.INSTRUMENT_VOLUME_DB)
         local variant_index =
           build_instrument(target, name, number, part, plan, report, options, instrument_options, source)
+        phrase_count = phrase_count + #part
         for index, entry in ipairs(part) do
           entry.target = { instrument = number, phrase = variant_index[tostring(index)], note = entry.trigger_note }
         end
@@ -353,25 +450,48 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
       local own = entry.shared or entry
       local target = own.target or (own.trigger_note and by_note[own.trigger_note]) or first_target
       if target and not own.silent then
-        played[entry.note] = target
+        played[entry.note] = {
+          instrument = target.instrument,
+          phrase = target.phrase,
+          note = target.note,
+          level = entry.level,
+          silent_at = entry.silent_at,
+        }
       end
     end
   end
+  Util.log('%s: %d notes play %d phrases', source.label, note_count, phrase_count)
   return played
 end
 
----Pattern data of the recording on the row grid: PATTERN_BARS bars per pattern from the grid offset on, a note with
----its phrase at every note start, on the line of its position on the grid with the rest as delay (`SidGrid`).
+---Pattern volume (0..0x80) of a level (0..1); an audible level stays at least 1.
+---@param level number
+---@return integer
+local function pattern_volume(level)
+  if level <= 0 then
+    return 0
+  end
+  return math.max(1, math.min(PATTERN_VOLUME_MAXIMUM, math.floor(level * PATTERN_VOLUME_MAXIMUM + 0.5)))
+end
+
+---Pattern data of the recording on the row grid at `factor` lines per grid line (see `SidWriter.patterns`).
 ---@param recording SidRecording
 ---@param played table<SidNote, table>
 ---@param grid SidRowGrid
----@param report fun(name: string)
----@return table sequence { segments, loop_to, truncated }
----@return table converter with `convert(segment, index)`
+---@param source NoteSource
+---@param factor integer
+---@return table sequence
+---@return table converter
 ---@return integer lines_per_row
-function SidWriter.patterns(recording, played, grid, report)
+---@return { dropped: integer, merged: integer, on_line: integer } stats notes left out (closer than a pattern line),
+---volume changes overwritten by a later one on the same line, notes exactly on a line (no delay)
+local function build_patterns(recording, played, grid, source, factor)
   local lines_per_row, lines_per_step = SidGrid.lines(grid)
-  local lines = SidWriter.PATTERN_BARS * SidGrid.bar_rows(grid) * lines_per_row
+  lines_per_row = lines_per_row * factor
+  lines_per_step = lines_per_step * factor
+  local bar_lines = SidGrid.bar_rows(grid) * lines_per_row
+  local bars = math.max(1, math.min(SidWriter.PATTERN_BARS, math.floor(MAX_PATTERN_LINES / bar_lines)))
+  local lines = math.min(MAX_PATTERN_LINES, bars * bar_lines)
   -- Line of a frame on the grid (0-based, from the grid offset) and the rest as delay (0..255).
   local function line_of(frame)
     local position = SidGrid.step_position(grid, frame) * lines_per_step
@@ -387,7 +507,26 @@ function SidWriter.patterns(recording, played, grid, report)
   for index = 1, count do
     sequence.segments[index] = { position = index - 1, first_row = 0, last_row = lines - 1, cells = { {}, {}, {}, {} } }
   end
+
+  ---The cells of a voice and the line (1-based) in the segment of a line index; nil beyond the segments.
+  local function cells_at(voice, line_index)
+    local segment = sequence.segments[math.floor(line_index / lines) + 1]
+    if not segment then
+      return nil, nil
+    end
+    return segment.cells[voice], line_index % lines + 1
+  end
+
+  ---Master volume of the chip in a frame (1-based), the last known one beyond the recording.
+  local function master_at(voice, frame, last)
+    if not source.master then
+      return 1
+    end
+    return source.master(recording, voice, frame) or last or 1
+  end
+
   local uses_delay = false
+  local dropped, merged, on_line = 0, 0, 0
   for _, note in ipairs(recording.notes) do
     local target = played[note]
     -- The recorder counts frames from 1, the grid from 0. Frames before the grid start go to its first line.
@@ -395,20 +534,59 @@ function SidWriter.patterns(recording, played, grid, report)
     if line_index < 0 then
       line_index, delay = 0, 0
     end
-    local segment = sequence.segments[math.floor(line_index / lines) + 1]
-    if target and target.phrase and segment then
-      local line = line_index % lines + 1
-      local cells = segment.cells[note.voice]
-      if cells[line] then
-        report('notes closer than a pattern line (the later one is left out)')
+    local cells, line = cells_at(note.voice, line_index)
+    if target and target.phrase and cells then
+      if cells[line] and cells[line].note then
+        dropped = dropped + 1
       else
-        cells[line] = {
+        local master = master_at(note.voice, note.start)
+        local cell = {
           note = target.note,
           instrument = target.instrument - 1,
+          volume = pattern_volume(target.level * master),
           delay = delay > 0 and delay or nil,
           effects = { { number = '0Z', amount = target.phrase } },
         }
+        cells[line] = cell
         uses_delay = uses_delay or delay > 0
+        if delay == 0 then
+          on_line = on_line + 1
+        end
+        -- Changes of the master volume while the note sounds: a volume without note on the line of the change (no
+        -- delay; the last change within a line wins). Lines of other notes keep their own volume.
+        local sounding = target.silent_at or note.length
+        local last = cell.volume
+        for frame = note.start + 1, note.start + sounding - 1 do
+          master = master_at(note.voice, frame, master)
+          local volume = pattern_volume(target.level * master)
+          if volume ~= last then
+            last = volume
+            local change_cells, change_line = cells_at(note.voice, (line_of(frame - 1)))
+            if change_cells then
+              local existing = change_cells[change_line]
+              if existing == nil then
+                change_cells[change_line] = { volume = volume, effects = {} }
+              elseif existing == cell or not (existing.note or existing.note_off) then
+                existing.volume = volume
+                merged = merged + 1
+              end
+            end
+          end
+        end
+        -- Where the note falls silent for good: a note-off, at the same time as the phrase's own note-off (shows the
+        -- note's length; the phrase ends the note anyway). Not on the line of the note itself; a later note on the
+        -- line replaces it.
+        if target.silent_at then
+          local off_index, off_delay = line_of(note.start - 1 + target.silent_at)
+          local off_cells, off_line = cells_at(note.voice, off_index)
+          if off_index >= 0 and off_cells and off_cells[off_line] ~= cell then
+            local existing = off_cells[off_line]
+            if existing == nil or not (existing.note or existing.note_off) then
+              off_cells[off_line] = { note_off = true, delay = off_delay > 0 and off_delay or nil, effects = {} }
+              uses_delay = uses_delay or off_delay > 0
+            end
+          end
+        end
       end
     end
   end
@@ -425,19 +603,61 @@ function SidWriter.patterns(recording, played, grid, report)
     local parts = {}
     for channel = 1, 4 do
       for line, cell in pairs(segment.cells[channel]) do
-        parts[#parts + 1] = ('%d:%d=%d,%d,%d,%d'):format(
+        parts[#parts + 1] = ('%d:%d=%s,%s,%s,%d,%d'):format(
           channel,
           line,
-          cell.note,
-          cell.instrument,
-          cell.effects[1].amount,
-          cell.delay or 0
+          cell.note_off and 'off' or tostring(cell.note),
+          tostring(cell.instrument),
+          tostring(cell.effects[1] and cell.effects[1].amount),
+          cell.delay or 0,
+          cell.volume or -1
         )
       end
     end
     table.sort(parts)
     data.key = table.concat(parts, ';')
     return data
+  end
+  return sequence, converter, lines_per_row, { dropped = dropped, merged = merged, on_line = on_line }
+end
+
+---Pattern data of the recording on the row grid: PATTERN_BARS bars per pattern from the grid offset on, a note with
+---its phrase and level at every note start, on the line of its position on the grid with the rest as delay
+---(`SidGrid`), and a volume without note on the line of every change of the master volume during a note. The pattern
+---lines are the grid's, or FINE_LINE_FACTOR times finer when that places more notes exactly on a line or keeps notes
+---or volume changes the grid's lines lose (goal: note positions as precise as possible in the pattern itself).
+---@param recording SidRecording
+---@param played table<SidNote, table>
+---@param grid SidRowGrid
+---@param report fun(name: string)
+---@param source NoteSource|nil the chip (the C64 SID when nil)
+---@return table sequence { segments, loop_to, truncated }
+---@return table converter with `convert(segment, index)`
+---@return integer lines_per_row
+function SidWriter.patterns(recording, played, grid, report, source)
+  source = source or SID_SOURCE
+  local sequence, converter, lines_per_row, stats = build_patterns(recording, played, grid, source, 1)
+  local factor = SidWriter.FINE_LINE_FACTOR
+  local fine_sequence, fine_converter, fine_lines_per_row, fine_stats =
+    build_patterns(recording, played, grid, source, factor)
+  local losses = stats.dropped + stats.merged
+  local fine_losses = fine_stats.dropped + fine_stats.merged
+  -- Finer lines when they lose less, or as much and place more notes exactly on a line (notes between the grid's
+  -- lines, e.g. on half rows, would otherwise sit in the delay column); never when they lose more.
+  if fine_losses < losses or (fine_losses == losses and fine_stats.on_line > stats.on_line) then
+    Util.log(
+      '%s: %dx pattern lines (%d instead of %d notes exactly on a line, keeps %d notes and %d volume changes)',
+      source.label,
+      factor,
+      fine_stats.on_line,
+      stats.on_line,
+      stats.dropped - fine_stats.dropped,
+      stats.merged - fine_stats.merged
+    )
+    sequence, converter, lines_per_row, stats = fine_sequence, fine_converter, fine_lines_per_row, fine_stats
+  end
+  for _ = 1, stats.dropped do
+    report('notes closer than a pattern line (the later one is left out)')
   end
   return sequence, converter, lines_per_row
 end

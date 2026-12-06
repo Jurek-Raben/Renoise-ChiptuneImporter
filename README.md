@@ -25,7 +25,11 @@ SID and AY files contain the player program of the song instead of patterns. The
 (a 6502 for the C64, a Z80 for the CPC and Spectrum) and records what the sound chip plays, frame by frame. Notes and
 instruments are then derived from that recording, because these files have no instruments of their own. AY
 instruments are named after what they play, e.g. _square arp v13_. The rows come from the timing of the notes, so
-check the row length and meter in the options dialog.
+check the row length and meter in the options dialog. Patterns get two lines per row when that puts more notes exactly
+on a line (e.g. notes on half rows) or one line per row would lose notes or volume changes. The level of every note
+(and master volume fades on the C64) is in the pattern's volume column; the phrases hold only the course of the
+volume, so notes that differ only in loudness share a phrase. A note that falls silent before the next one gets a
+note-off in the pattern where it ends.
 
 For AY songs, the tone (square), the noise (in the colour of its period) and the "buzzer" (the envelope used as a
 sawtooth or triangle waveform) become samples. Sampled drums played through the volume register ("digi") and the
