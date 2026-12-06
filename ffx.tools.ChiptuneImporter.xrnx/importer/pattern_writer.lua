@@ -28,7 +28,7 @@ local function write_track(pattern_track, cells)
     if cell.delay then
       column.delay_value = cell.delay
     end
-    for index, effect in ipairs(cell.effects) do
+    for index, effect in pairs(cell.effects) do
       local effect_column = line.effect_columns[index]
       effect_column.number_string = effect.number
       effect_column.amount_value = effect.amount

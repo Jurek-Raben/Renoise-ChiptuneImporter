@@ -273,6 +273,7 @@ local AY_SOURCE = {
     return ('AY %02d %s'):format(number, recording.instrument_names[key] or key)
   end,
   label = 'AY',
+  vibrato = true,
 }
 
 ---Builds the whole song. Runs inside the process slicer.

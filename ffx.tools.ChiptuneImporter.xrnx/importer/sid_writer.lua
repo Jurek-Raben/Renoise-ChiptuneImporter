@@ -16,7 +16,10 @@
 -- start is a note with its phrase (0Zxx) on the line of its frame, the rest of the frame in the delay column. A note
 -- that falls silent before the next note of its voice ends there: its phrase stops one silent frame later with a
 -- note-off, and the pattern gets a note-off at the same time (so notes that differ only in the silence after them
--- share a phrase, and the pattern shows the note's length).
+-- share a phrase, and the pattern shows the note's length). For a source with `vibrato` (AY), a vibrato of a note that
+-- plays one sample throughout (`SidVibrato`) goes into the pattern as 0Vxy on every line (measured in Renoise 3.5.4:
+-- x · 0.0807 cycles per line, y/8 semitone, a sine); the phrase holds the vibrato's center from its first crossing on,
+-- so such notes can share a phrase transposed.
 
 local bit = require('bit')
 
@@ -26,6 +29,7 @@ local SidCpu = require('sid.cpu')
 local SidWaves = require('sid.waves')
 local PaulaWriter = require('importer.paula_writer')
 local SidGrid = require('sid.grid')
+local SidVibrato = require('sid.vibrato')
 local PhraseSet = require('importer.phrase_set')
 local ProcessSlicer = require('importer.process_slicer')
 local Util = require('importer.util')
@@ -53,6 +57,10 @@ local VOLUME_STEPS = 64
 local VOLUME_TOLERANCE = 1
 -- Highest pattern volume.
 local PATTERN_VOLUME_MAXIMUM = 0x80
+-- Renoise's pattern vibrato 0Vxy (measured in Renoise 3.5.4): x · VIBRATO_CYCLES_PER_LINE cycles per pattern line
+-- (independent of the ticks per line), depth y/8 semitone, a sine; it needs 0V on every line.
+local VIBRATO_CYCLES_PER_LINE = 0.0807
+local VIBRATO_DEPTH_STEPS = 8
 
 ---Renoise pitch of an oscillator frequency: a cycle has SidWaves.CYCLE_LENGTH frames of the sample.
 ---@param frequency integer
@@ -179,6 +187,49 @@ local function relative_key(frames, trigger_note)
   return table.concat(parts, ';'), low, high
 end
 
+---Finds a vibrato in a note that plays one sample state throughout (`SidVibrato`) and gives its frames the vibrato's
+---center from its first crossing on (octave flicks kept): the pattern plays the vibrato (0Vxy). Notes that switch
+---samples keep their pitches (the phase-continuous sample offsets of their phrase follow the absolute pitch).
+---@param frames table[]
+---@return table|nil vibrato { start, last (0-based frames of the note; last nil when it sounds to the end of its
+---frames), rate (cycles per frame), depth (semitones) }
+local function take_vibrato(frames)
+  local state, first, last = nil, nil, nil
+  for index, frame in ipairs(frames) do
+    if frame.state then
+      if state and frame.state ~= state then
+        return nil
+      end
+      state = frame.state
+      first = first or index
+      last = index
+    end
+  end
+  if not state then
+    return nil
+  end
+  local pitches = {}
+  for index = first, last do
+    pitches[#pitches + 1] = frames[index].pitch
+  end
+  local vibrato = SidVibrato.find(pitches)
+  if not vibrato then
+    return nil
+  end
+  local base = pitches[1]
+  local start = first + vibrato.start - 1
+  for index = start, #frames do
+    local octave = vibrato.octaves[math.min(index, last) - first + 1]
+    frames[index].pitch = math.max(0, math.min(119, base + vibrato.center + 12 * octave))
+  end
+  return {
+    start = start - 1,
+    last = last < #frames and last - 1 or nil,
+    rate = vibrato.rate,
+    depth = vibrato.depth,
+  }
+end
+
 ---A key of a note's frames (pitch to 1/100 semitone).
 ---@param frames table[]
 ---@return string
@@ -242,6 +293,7 @@ end
 ---@field describe fun(state: PaulaState): string sample name
 ---@field instrument_name fun(recording: table, number: integer, key: string): string
 ---@field label string in the log
+---@field vibrato boolean|nil vibratos of notes with one sample state become pattern vibrato (0Vxy)
 
 ---The C64 SID.
 ---@type NoteSource
@@ -388,7 +440,7 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
 
   local played = {}
   local number = 0
-  local note_count, phrase_count, transposed_count = 0, 0, 0
+  local note_count, phrase_count, transposed_count, vibrato_count = 0, 0, 0, 0
   for _, instrument_key in ipairs(order) do
     ProcessSlicer.step(('Instrument %d of %d'):format(number + 1, #order))
     -- Distinct note recordings (volumes normalized, silence at the end cut), longest first; notes with the same frames
@@ -397,6 +449,10 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
     local recordings = {}
     for _, note in ipairs(groups[instrument_key]) do
       local frames = source.note_frames(recording, note, options.tuning)
+      local vibrato = source.vibrato and take_vibrato(frames) or nil
+      if vibrato then
+        vibrato_count = vibrato_count + 1
+      end
       local peak = normalize(frames)
       local silent_at = trim_silence(frames, note.length)
       local trigger_note = trigger_note_of(frames)
@@ -406,6 +462,7 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
         frames = frames,
         peak = peak,
         silent_at = silent_at,
+        vibrato = vibrato,
         trigger_note = trigger_note,
         relative = relative,
         low = low,
@@ -532,16 +589,18 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
           note = transposed and entry.trigger_note or target.note,
           level = entry.level,
           silent_at = entry.silent_at,
+          vibrato = entry.vibrato,
         }
       end
     end
   end
   Util.log(
-    '%s: %d notes play %d phrases (%d of them transposed)',
+    '%s: %d notes play %d phrases (%d of them transposed), %d notes with pattern vibrato',
     source.label,
     note_count,
     phrase_count,
-    transposed_count
+    transposed_count,
+    vibrato_count
   )
   return played
 end
@@ -565,12 +624,14 @@ end
 ---@return table sequence
 ---@return table converter
 ---@return integer lines_per_row
----@return { dropped: integer, merged: integer, on_line: integer } stats notes left out (closer than a pattern line),
----volume changes overwritten by a later one on the same line, notes exactly on a line (no delay)
+---@return { dropped: integer, merged: integer, on_line: integer, clamped: integer } stats notes left out (closer than a
+---pattern line), volume changes overwritten by a later one on the same line, notes exactly on a line (no delay),
+---vibratos whose speed or depth exceeds F
 local function build_patterns(recording, played, grid, source, factor)
   local lines_per_row, lines_per_step = SidGrid.lines(grid)
   lines_per_row = lines_per_row * factor
   lines_per_step = lines_per_step * factor
+  local lines_per_frame = lines_per_step / SidGrid.step_frames(grid)
   local bar_lines = SidGrid.bar_rows(grid) * lines_per_row
   local bars = math.max(1, math.min(SidWriter.PATTERN_BARS, math.floor(MAX_PATTERN_LINES / bar_lines)))
   local lines = math.min(MAX_PATTERN_LINES, bars * bar_lines)
@@ -607,7 +668,22 @@ local function build_patterns(recording, played, grid, source, factor)
     return source.master(recording, voice, frame) or last or 1
   end
 
-  local uses_delay = false
+  ---0Vxy of a vibrato at these lines, nil when its depth rounds to 0; counts clamped speeds and depths.
+  local clamped = 0
+  local function vibrato_effect(vibrato)
+    local x = math.floor(vibrato.rate / (VIBRATO_CYCLES_PER_LINE * lines_per_frame) + 0.5)
+    local y = math.floor(vibrato.depth * VIBRATO_DEPTH_STEPS + 0.5)
+    if y < 1 then
+      return nil
+    end
+    if x > 15 or y > 15 then
+      clamped = clamped + 1
+    end
+    x, y = math.max(1, math.min(15, x)), math.min(15, y)
+    return { number = '0V', amount = x * 16 + y }
+  end
+
+  local uses_delay, uses_vibrato = false, false
   local dropped, merged, on_line = 0, 0, 0
   for _, note in ipairs(recording.notes) do
     local target = played[note]
@@ -649,8 +725,11 @@ local function build_patterns(recording, played, grid, source, factor)
               if existing == nil then
                 change_cells[change_line] = { volume = volume, effects = {} }
               elseif existing == cell or not (existing.note or existing.note_off) then
+                -- A line with only a vibrato loses no volume change.
+                if existing.volume then
+                  merged = merged + 1
+                end
                 existing.volume = volume
-                merged = merged + 1
               end
             end
           end
@@ -669,6 +748,35 @@ local function build_patterns(recording, played, grid, source, factor)
             end
           end
         end
+        -- A vibrato: 0Vxy in the second effect column on every line from the line whose middle lies behind its start
+        -- to the line of its last sounding frame, on the note's own line, empty lines and volume changes (not on lines
+        -- of other notes or note-offs).
+        local vibrato = target.vibrato and vibrato_effect(target.vibrato)
+        if vibrato then
+          local first_index, first_delay = line_of(note.start - 1 + target.vibrato.start)
+          if first_delay > 128 then
+            first_index = first_index + 1
+          end
+          local last_frame = target.vibrato.last or (note.length - 1)
+          if target.silent_at then
+            last_frame = math.min(last_frame, target.silent_at - 1)
+          end
+          local last_index = line_of(note.start - 1 + last_frame)
+          for vibrato_index = math.max(0, first_index), last_index do
+            local vibrato_cells, vibrato_line = cells_at(note.voice, vibrato_index)
+            if vibrato_cells then
+              local existing = vibrato_cells[vibrato_line]
+              if existing == nil then
+                existing = { effects = {} }
+                vibrato_cells[vibrato_line] = existing
+              end
+              if existing == cell or not (existing.note or existing.note_off) then
+                existing.effects[2] = vibrato
+                uses_vibrato = true
+              end
+            end
+          end
+        end
       end
     end
   end
@@ -679,18 +787,19 @@ local function build_patterns(recording, played, grid, source, factor)
       segment = segment,
       number_of_lines = lines,
       channels = segment.cells,
-      effect_columns = 1,
+      effect_columns = uses_vibrato and 2 or 1,
       uses_delay = uses_delay,
     }
     local parts = {}
     for channel = 1, 4 do
       for line, cell in pairs(segment.cells[channel]) do
-        parts[#parts + 1] = ('%d:%d=%s,%s,%s,%d,%d'):format(
+        parts[#parts + 1] = ('%d:%d=%s,%s,%s,%s,%d,%d'):format(
           channel,
           line,
           cell.note_off and 'off' or tostring(cell.note),
           tostring(cell.instrument),
           tostring(cell.effects[1] and cell.effects[1].amount),
+          tostring(cell.effects[2] and cell.effects[2].amount),
           cell.delay or 0,
           cell.volume or -1
         )
@@ -700,7 +809,10 @@ local function build_patterns(recording, played, grid, source, factor)
     data.key = table.concat(parts, ';')
     return data
   end
-  return sequence, converter, lines_per_row, { dropped = dropped, merged = merged, on_line = on_line }
+  return sequence,
+    converter,
+    lines_per_row,
+    { dropped = dropped, merged = merged, on_line = on_line, clamped = clamped }
 end
 
 ---Pattern data of the recording on the row grid: PATTERN_BARS bars per pattern from the grid offset on, a note with
@@ -740,6 +852,9 @@ function SidWriter.patterns(recording, played, grid, report, source)
   end
   for _ = 1, stats.dropped do
     report('notes closer than a pattern line (the later one is left out)')
+  end
+  for _ = 1, stats.clamped do
+    report('vibrato speed or depth above F (clamped)')
   end
   return sequence, converter, lines_per_row
 end
