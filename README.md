@@ -79,6 +79,9 @@ The dialog starts with your saved options. _Import_ uses the current choice, and
   - **Filter resonance:** for filter sweeps that the Renoise filter plays.
   - **Fill notes:** fills the free phrase slots of every instrument with playable notes, so the instruments can be
     played live.
+  - **Pulse width as detuned sawtooths** (C64 SID): plays pulse width sweeps as two sawtooths, the second one
+    inverted and detuned by a pitch envelope, instead of one sample per pulse width. The width moves smoothly and
+    the phrase needs no sample switches for it.
 - **Patterns:** pattern resolution (Auto / 1× / 2× / 4× lines per row).
 
 ## Credits

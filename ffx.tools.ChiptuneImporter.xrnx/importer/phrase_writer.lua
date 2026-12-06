@@ -18,6 +18,12 @@ PhraseWriter.note_name = note_name
 ---@param phrase renoise.InstrumentPhrase
 ---@param data AhxPhraseData
 local function write_lines(phrase, data)
+  -- With a column 2 (detuned sawtooths), column 1's effects go into its own sample effect column: one in the master
+  -- effect column applies to both columns (measured in Renoise 3.5.4: 0Sxx in the note column sets that column's
+  -- start, `scripts/pwm_detune_test.lua`; a master 0GFF during the pulse section is the likely cause of a wrong
+  -- pitch in laxity - alibi, SID 3, pattern 0 line 47).
+  -- ASSUMPTION: 0GFF in a note column's sample effect column glides that column like in the master effect column.
+  local local_effects = data.companion_lines ~= nil
   for index, line_data in pairs(data.lines) do
     local line = phrase:line(index)
     local column = line.note_columns[1]
@@ -26,13 +32,36 @@ local function write_lines(phrase, data)
     elseif line_data.note then
       column.note_value = line_data.note
       column.instrument_value = line_data.instrument
+      local number, amount = nil, nil
       if line_data.glide then
         -- 0GFF glides instantly: the pitch changes without retriggering the sample.
-        line.effect_columns[1].number_string = '0G'
-        line.effect_columns[1].amount_value = 0xff
+        number, amount = '0G', 0xff
       elseif line_data.offset and line_data.offset > 0 then
-        line.effect_columns[1].number_string = '0S'
-        line.effect_columns[1].amount_value = line_data.offset
+        number, amount = '0S', line_data.offset
+      end
+      if number and local_effects then
+        column.effect_number_string = number
+        column.effect_amount_value = amount
+      elseif number then
+        line.effect_columns[1].number_string = number
+        line.effect_columns[1].amount_value = amount
+      end
+    end
+    if line_data.volume then
+      column.volume_value = line_data.volume
+    end
+  end
+
+  for index, line_data in pairs(data.companion_lines or {}) do
+    local column = phrase:line(index).note_columns[2]
+    if line_data.note_off then
+      column.note_string = 'OFF'
+    elseif line_data.note then
+      column.note_value = line_data.note
+      column.instrument_value = line_data.instrument
+      if line_data.offset then
+        column.effect_number_string = '0S'
+        column.effect_amount_value = line_data.offset
       end
     end
     if line_data.volume then
@@ -55,6 +84,10 @@ local function insert_phrase(instrument, index, data, phrase_lpb, name)
   phrase.instrument_column_visible = true
   phrase.volume_column_visible = true
   phrase.visible_effect_columns = 1
+  if data.companion_lines then
+    phrase.visible_note_columns = 2
+    phrase.sample_effects_column_visible = true
+  end
   if data.transpose then
     -- Shared by notes at several pitches (SID/AY): the pattern note transposes the phrase relative to its base note
     -- (measured in Renoise 3.5.4 for phrases selected with 0Zxx: exact, sample fine tune and glides kept).

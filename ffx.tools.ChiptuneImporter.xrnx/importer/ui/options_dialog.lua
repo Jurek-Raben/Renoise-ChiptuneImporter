@@ -45,6 +45,9 @@ local TOOLTIPS = {
     .. 'filled with playable notes, from the middle of its used notes outwards. The song itself sounds the same. '
     .. 'Importing takes longer and the song gets bigger. Vibrato, note volume and hard cut stay in the patterns, so '
     .. 'keys played live do not have them.',
+  pwm_detune = 'C64 SID: plays pulse width sweeps as two sawtooths, the second one inverted and detuned by a pitch '
+    .. 'envelope, instead of one sample per pulse width. The width moves smoothly without sample switches. Notes '
+    .. 'with jumps of the width or pulse in several parts keep the samples.',
   target_bpm = "Plays the song at another BPM. The pitch stays; the song and the instruments' modulation (pulse width, "
     .. 'filter, envelopes, vibrato) get faster or slower together. Starts with the BPM of the song and applies to '
     .. 'this import only.',
@@ -71,6 +74,7 @@ end
 ---@field song_bpm number BPM of the song's own timing
 ---@field row_name string what a pattern row is called ('AHX row', 'FC row')
 ---@field filter boolean the format has filter sweeps for the Renoise filter (shows the filter options)
+---@field pwm_detune boolean|nil C64 SID: shows the option for pulse width as detuned sawtooths
 ---@field subsongs { count: integer, start: integer }|nil songs of the file (1-based start song); a choice when there
 ---are more than one
 ---@field row_grid table|nil SID: the found row grid { grid (SidRowGrid), maximum, tempo(grid), describe(grid),
@@ -162,6 +166,7 @@ function OptionsDialog.show(info, on_import, on_cancel)
       crossfade_ms = options.crossfade_ms,
       band_limit_roll_off = options.band_limit_roll_off,
       fill_notes = options.fill_notes,
+      pwm_detune = options.pwm_detune,
       tuning = options.tuning,
       target_bpm = target_bpm,
       subsong = subsong,
@@ -456,6 +461,22 @@ function OptionsDialog.show(info, on_import, on_cancel)
           vb:text { text = 'with playable notes', style = 'disabled' },
         }
       ),
+      -- Last in the list: nil for the formats without it.
+      info.pwm_detune and Widgets.labeled(
+        vb,
+        'Pulse width',
+        vb:row {
+          vb:checkbox {
+            tooltip = TOOLTIPS.pwm_detune,
+            value = options.pwm_detune,
+            notifier = function(value)
+              options.pwm_detune = value
+              update_saved_mark()
+            end,
+          },
+          vb:text { text = 'as detuned sawtooths', style = 'disabled' },
+        }
+      ) or nil,
     }, sections),
     Widgets.section(vb, 'Patterns', {
       Widgets.labeled(

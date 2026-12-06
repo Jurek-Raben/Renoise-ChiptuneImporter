@@ -149,6 +149,7 @@ function SidImport.dialog_info(song, file_name)
     song_bpm = SidGrid.tempo(grid),
     row_name = 'row',
     filter = false,
+    pwm_detune = true,
     subsongs = { count = header.songs, start = start },
     row_grid = {
       grid = SidGrid.copy(grid),

@@ -61,6 +61,10 @@ local PATTERN_VOLUME_MAXIMUM = 0x80
 -- (independent of the ticks per line), depth y/8 semitone, a sine; it needs 0V on every line.
 local VIBRATO_CYCLES_PER_LINE = 0.0807
 local VIBRATO_DEPTH_STEPS = 8
+-- Detuned sawtooths (`detune_frames`): state keys of the pure pulse waveform and of the sawtooth (`SidWaves.key`).
+local PULSE_PREFIX = '40:'
+local SAW_KEY = '20:0'
+local INVERTED_SAW_ID = 'inverted saw'
 
 ---Renoise pitch of an oscillator frequency: a cycle has SidWaves.CYCLE_LENGTH frames of the sample.
 ---@param frequency integer
@@ -99,6 +103,8 @@ local function note_frames(recording, note, tuning)
       pitch = math.max(0, math.min(119, pitch)),
       level = key and frame.level / 255 or 0,
       restart = offset == 0,
+      -- The exact pulse width (0..1) of a pulse frame, for detuned sawtooths (`detune_frames`).
+      width = key and bit.band(frame.control, 0x40) ~= 0 and frame.pulse_width / 4096 or nil,
     }
   end
   return frames
@@ -291,6 +297,52 @@ local function prefix_level(longer, shorter)
   return level
 end
 
+---The frames of a note with its pulse width as detuned sawtooths (import option): the note has exactly one run of
+---frames with the pure pulse waveform, and the pulse width changes within it. Those frames play a sawtooth in column 1
+---and carry their pulse width (`detune_width`) for column 2 (`PhraseBuilder`); the other frames stay as they are.
+---Notes that share a phrase transposed keep the wavetable (the envelope is computed for one pitch).
+---@param entry table { frames, transpose_up }
+---@return table[]|nil frames nil when the note does not qualify
+local function detune_frames(entry)
+  if entry.transpose_up then
+    return nil
+  end
+  local frames = entry.frames
+  local first, last = nil, nil
+  for index, frame in ipairs(frames) do
+    if frame.state and frame.state:sub(1, 3) == PULSE_PREFIX then
+      if last and last < index - 1 then
+        return nil
+      end
+      first = first or index
+      last = index
+    end
+  end
+  if not first then
+    return nil
+  end
+  local changes = false
+  for index = first + 1, last do
+    changes = changes or frames[index].width ~= frames[first].width
+  end
+  if not changes then
+    return nil
+  end
+  local result = {}
+  for index, frame in ipairs(frames) do
+    local copy = {}
+    for key, value in pairs(frame) do
+      copy[key] = value
+    end
+    if index >= first and index <= last then
+      copy.state = SAW_KEY
+      copy.detune_width = frame.width
+    end
+    result[index] = copy
+  end
+  return result
+end
+
 ---@class NoteSource
 ---@field note_frames fun(recording: table, note: table, tuning: integer): table[] the phrase frames of a note
 ---{ state (key or nil when silent), pitch, level (0..1, amplitude), restart }, at most MAX_NOTE_FRAMES
@@ -301,6 +353,8 @@ end
 ---@field instrument_name fun(recording: table, number: integer, key: string): string
 ---@field label string in the log
 ---@field vibrato boolean|nil vibratos of notes with one sample state become pattern vibrato (0Vxy)
+---@field companion_state (fun(): PaulaState)|nil the inverted sawtooth for pulse width as detuned sawtooths (import
+---option; the frames carry `width`)
 
 ---The C64 SID.
 ---@type NoteSource
@@ -322,6 +376,9 @@ local SID_SOURCE = {
     if state.id == 'noise' then
       return 'Noise'
     end
+    if state.id == INVERTED_SAW_ID then
+      return 'Inverted saw'
+    end
     local waves = tonumber(state.key:sub(1, 2), 16)
     local names = {}
     if bit.band(waves, 0x10) ~= 0 then
@@ -340,6 +397,14 @@ local SID_SOURCE = {
   end,
   label = 'SID',
   vibrato = true,
+  -- Column 2 of the detuned sawtooths: the sawtooth inverted (-1 - value keeps the signed 8-bit range).
+  companion_state = function()
+    local cycle = {}
+    for index, value in ipairs(SidWaves.cycle(SAW_KEY)) do
+      cycle[index] = -1 - value
+    end
+    return PaulaWriter.wave_state(INVERTED_SAW_ID, cycle)
+  end,
 }
 
 ---Fills a Renoise instrument with the samples and phrases of note recordings (one phrase each).
@@ -354,12 +419,26 @@ local SID_SOURCE = {
 ---@param source NoteSource
 ---@return table<string, integer> phrase index by entry index (as string)
 local function build_instrument(target, name, number, entries, plan, report, options, instrument_options, source)
-  -- The states of all recordings together, then one view per recording.
-  local all_frames, offsets = {}, {}
-  for index, entry in ipairs(entries) do
-    offsets[index] = #all_frames
-    for _, frame in ipairs(entry.frames) do
+  -- Pulse width as detuned sawtooths (import option): the notes that qualify get a second version of their frames.
+  local companion_state = options.pwm_detune and source.companion_state and source.companion_state() or nil
+  for _, entry in ipairs(entries) do
+    entry.detune_frames = companion_state and detune_frames(entry) or nil
+  end
+
+  -- The states of all recordings together (both versions), then one view per recording and version.
+  local all_frames = {}
+  local function add_frames(frames)
+    local offset = #all_frames
+    for _, frame in ipairs(frames) do
       all_frames[#all_frames + 1] = frame
+    end
+    return offset
+  end
+  local offsets, detune_offsets = {}, {}
+  for index, entry in ipairs(entries) do
+    offsets[index] = add_frames(entry.frames)
+    if entry.detune_frames then
+      detune_offsets[index] = add_frames(entry.detune_frames)
     end
   end
   local state_set, thinned = PaulaWriter.collect_states(all_frames, MAX_WAVES, source.make_state)
@@ -367,19 +446,32 @@ local function build_instrument(target, name, number, entries, plan, report, opt
     report('waveforms thinned out (more than 96 different waveforms in one instrument)')
   end
 
+  local function view(frames, offset)
+    local frame_states = {}
+    for frame_index = 1, #frames do
+      frame_states[frame_index] = state_set.frame_states[offset + frame_index]
+    end
+    return { states = state_set.states, frame_states = frame_states }
+  end
+
   local variants = {}
   for index, entry in ipairs(entries) do
-    local frame_states = {}
-    for frame_index = 1, #entry.frames do
-      frame_states[frame_index] = state_set.frame_states[offsets[index] + frame_index]
-    end
     -- The last frame holds: a two-line loop when audible, a note-off when silent (see `PhraseBuilder`).
     entry.simulation = { frames = entry.frames, loop_start = #entry.frames, loop_end = #entry.frames }
-    entry.state_view = { states = state_set.states, frame_states = frame_states }
+    entry.state_view = view(entry.frames, offsets[index])
+    if entry.detune_frames then
+      local count = #entry.detune_frames
+      entry.detune_simulation = { frames = entry.detune_frames, loop_start = count, loop_end = count }
+      entry.detune_view = view(entry.detune_frames, detune_offsets[index])
+    end
     entry.trigger_note = trigger_note_of(entry.frames)
     variants[index] = { key = tostring(index), note = entry.trigger_note, uses = entry.uses, entry = entry }
   end
 
+  local frames_per_second = Timing.frames_per_second(plan)
+  local function frame_pitch(frame)
+    return frame.pitch
+  end
   return PaulaWriter.fill(target, {
     name = name,
     number = number,
@@ -387,7 +479,7 @@ local function build_instrument(target, name, number, entries, plan, report, opt
     usage = { notes = {}, variants = variants, square_offsets = {}, center_note = 48 },
     variant_count = #variants,
     plan = plan,
-    frames_per_second = Timing.frames_per_second(plan),
+    frames_per_second = frames_per_second,
     report = report,
     options = instrument_options,
     build_plain = function()
@@ -395,18 +487,38 @@ local function build_instrument(target, name, number, entries, plan, report, opt
     end,
     build_variant = function(variant, fine_steps)
       local entry = variant.entry
-      local data = PaulaWriter.phrase(
-        entry.simulation,
-        entry.state_view,
-        entry.trigger_note,
-        Timing.frames_per_second(plan),
-        fine_steps,
-        options.tuning,
-        nil,
-        function(frame)
-          return frame.pitch
+      local data = nil
+      if entry.detune_frames then
+        data = PaulaWriter.phrase(
+          entry.detune_simulation,
+          entry.detune_view,
+          entry.trigger_note,
+          frames_per_second,
+          fine_steps,
+          options.tuning,
+          nil,
+          frame_pitch,
+          nil,
+          nil,
+          companion_state
+        )
+        -- A pulse section the detune cannot follow keeps the wavetable.
+        entry.detune_failed = data.companion_failed
+        if data.companion_failed then
+          data = nil
         end
-      )
+      end
+      data = data
+        or PaulaWriter.phrase(
+          entry.simulation,
+          entry.state_view,
+          entry.trigger_note,
+          frames_per_second,
+          fine_steps,
+          options.tuning,
+          nil,
+          frame_pitch
+        )
       if entry.transpose_up then
         -- Notes at other pitches play this phrase transposed (`PhraseWriter`, band limit in `PhraseSet`).
         data.transpose = { base_note = entry.trigger_note, up = entry.transpose_up }
@@ -414,6 +526,7 @@ local function build_instrument(target, name, number, entries, plan, report, opt
       return data
     end,
     describe = source.describe,
+    companion_state = companion_state,
   })
 end
 
@@ -449,6 +562,8 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
   local played = {}
   local number = 0
   local note_count, phrase_count, transposed_count, vibrato_count = 0, 0, 0, 0
+  -- Phrases with detuned sawtooths, and why qualifying notes kept the wavetable.
+  local detuned_count, detune_failures = 0, {}
   for _, instrument_key in ipairs(order) do
     ProcessSlicer.step(('Instrument %d of %d'):format(number + 1, #order))
     -- Distinct note recordings (volumes normalized, silence at the end cut), longest first; notes with the same frames
@@ -573,6 +688,11 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
           if entry.transpose_up then
             transposed_count = transposed_count + 1
           end
+          if entry.detune_failed then
+            detune_failures[entry.detune_failed] = (detune_failures[entry.detune_failed] or 0) + 1
+          elseif entry.detune_frames then
+            detuned_count = detuned_count + 1
+          end
         end
       end
     end
@@ -610,6 +730,19 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
     transposed_count,
     vibrato_count
   )
+  if options.pwm_detune and source.companion_state then
+    local failures = {}
+    for reason, count in pairs(detune_failures) do
+      failures[#failures + 1] = ('%s: %d'):format(reason, count)
+    end
+    table.sort(failures)
+    Util.log(
+      '%s: %d phrases play the pulse width as detuned sawtooths%s',
+      source.label,
+      detuned_count,
+      #failures > 0 and (' (kept the wavetable: ' .. table.concat(failures, ', ') .. ')') or ''
+    )
+  end
   return played
 end
 

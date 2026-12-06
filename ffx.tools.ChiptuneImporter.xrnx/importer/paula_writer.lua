@@ -4,10 +4,15 @@
 -- Synth waves are short loops: the cycle is repeated to the shortest whole number of cycles of at least 256 frames,
 -- so a sample offset 0Sxx (xx/256 of the length) addresses the playback position to about one frame. Samples play
 -- once from the start and then their loop, like Paula.
+--
+-- SID phrases can play their pulse width as detuned sawtooths (import option, `PhraseBuilder`): those phrases get a
+-- second note column with an inverted sawtooth of their own, whose modulation set holds the pitch envelope
+-- (`DetuneWriter`).
 
 local PhraseBuilder = require('ahx.phrase_builder')
 local Tables = require('ahx.tables')
 local WaveStates = require('ahx.wave_states')
+local DetuneWriter = require('importer.detune_writer')
 local PhraseSet = require('importer.phrase_set')
 local PhraseWriter = require('importer.phrase_writer')
 local ProcessSlicer = require('importer.process_slicer')
@@ -193,6 +198,8 @@ end
 ---@param limits integer[]|nil volume limit (0..64) per frame from the trigger on (the last value holds)
 ---@param levels integer[]|nil volume (0..64) per frame from the trigger on, instead of the simulation's (the last value
 ---holds)
+---@param companion PaulaState|nil pulse width as detuned sawtooths (SID): the inverted sawtooth of column 2; the frames
+---of the pulse section carry `detune_width` (0..1) and play a sawtooth state (see `PhraseBuilder`)
 ---@return AhxPhraseData
 function PaulaWriter.phrase(
   simulation,
@@ -204,7 +211,8 @@ function PaulaWriter.phrase(
   slides,
   pitch_of,
   limits,
-  levels
+  levels,
+  companion
 )
   slides = slides or {}
   limits = limits or {}
@@ -214,8 +222,9 @@ function PaulaWriter.phrase(
   -- Recorded profiles must not run inside the loop: an audible steady state repeats until they are over.
   local frames, loop_start, loop_end, note_off =
     PhraseBuilder.unroll(simulation, math.max(#slides, #limits, #levels))
-  local pitches, states, volumes, retriggers = {}, {}, {}, {}
+  local pitches, states, volumes, retriggers, widths = {}, {}, {}, {}, {}
   for index, frame in ipairs(frames) do
+    widths[index] = frame.detune_width
     local slide = #slides > 0 and slides[math.min(index, #slides)] or 0
     pitches[index] = clamp(pitch_of(frame, index, slide, tempered), 0, 119)
     states[index] = state_set.frame_states[PhraseBuilder.simulated_index(simulation, index)]
@@ -262,6 +271,11 @@ function PaulaWriter.phrase(
     glide_only = function(state)
       return not state_set.states[state].wave
     end,
+    companion = companion and {
+      widths = widths,
+      cycle_length = #companion.cycle,
+      buffer_length = companion.buffer_length,
+    } or nil,
   })
 end
 
@@ -321,6 +335,26 @@ end
 ---@field build_plain fun(note: integer, fine_steps: integer): AhxPhraseData
 ---@field build_variant fun(variant: AhxNoteVariant, fine_steps: integer): AhxPhraseData
 ---@field describe fun(state: PaulaState): string sample name
+---@field companion_state PaulaState|nil the inverted sawtooth of the phrases with detuned sawtooths (SID)
+
+---Phrases with detuned sawtooths (each has a column 2 sample of its own).
+---@param phrases AhxPhraseData[]
+---@param variants { data: AhxPhraseData }[]
+---@return AhxPhraseData[]
+local function companion_phrases(phrases, variants)
+  local result = {}
+  for _, data in ipairs(phrases) do
+    if data.companion then
+      result[#result + 1] = data
+    end
+  end
+  for _, variant in ipairs(variants) do
+    if variant.data.companion then
+      result[#result + 1] = variant.data
+    end
+  end
+  return result
+end
 
 ---Builds the phrases (coarsening the fine tune until the samples fit), fills up free slots, writes the samples, the
 ---phrases and the volume AHDSRs into an empty instrument.
@@ -352,12 +386,14 @@ function PaulaWriter.fill(target, spec)
   local band_limited = options.rendering == BAND_LIMITED
   -- One band limit per octave only for synth waves: copies of samples per octave would only cost memory.
   local per_octave = band_limited and not has_samples
-  local phrases, variants, collector, switching
+  local phrases, variants, collector, switching, companions
   while true do
     phrases, variants = build_all(fine_steps)
     switching = PhraseSet.phrases_switch_samples(phrases, variants)
     collector = PhraseSet.collect_sample_keys(phrases, variants, false, switching, per_octave)
-    if #collector.keys <= WaveStates.MAX_STATES then
+    -- Every phrase with detuned sawtooths needs a column 2 sample of its own.
+    companions = companion_phrases(phrases, variants)
+    if #collector.keys + #companions <= WaveStates.MAX_STATES then
       break
     end
     if fine_steps == 1 then
@@ -396,7 +432,7 @@ function PaulaWriter.fill(target, spec)
   end
 
   local sample_index = {}
-  local count = math.min(#collector.keys, WaveStates.MAX_STATES)
+  local count = math.min(#collector.keys, WaveStates.MAX_STATES - #companions)
   for index = 1, count do
     local key = collector.keys[index]
     local state = state_set.states[key.state_index]
@@ -435,6 +471,32 @@ function PaulaWriter.fill(target, spec)
     ProcessSlicer.step(('Instrument %02d: %s'):format(spec.number, sample.name))
   end
 
+  -- Column 2 of the phrases with detuned sawtooths: an inverted sawtooth of its own per phrase (its modulation set
+  -- holds the phrase's pitch envelope), behind the samples of column 1.
+  for number, data in ipairs(companions) do
+    local index = count + number
+    local state = spec.companion_state
+    local sample = target:insert_sample_at(index)
+    local sample_name = ('%s #%d'):format(spec.describe(state), number)
+    if band_limited then
+      SampleWriter.write_band_limited(sample, state.cycle, data.companion.top_pitch, sample_name, options, state.cycles)
+    else
+      SampleWriter.write(sample, state.buffer, sample_name, options)
+    end
+    sample.volume = 1
+    local mapping = sample.sample_mapping
+    mapping.note_range = { 0, 119 }
+    mapping.velocity_range = { 0, 0 }
+    mapping.map_velocity_to_volume = true
+    data.companion.instrument = index - 1
+    for _, line in pairs(data.companion_lines) do
+      if line.note then
+        line.instrument = index - 1
+      end
+    end
+    ProcessSlicer.step(('Instrument %02d: %s'):format(spec.number, sample.name))
+  end
+
   -- Sample keys -> 0-based sample indices of the instrument column (keys beyond the sample limit play the last one).
   local function resolve(data)
     for _, line in pairs(data.lines) do
@@ -460,6 +522,23 @@ function PaulaWriter.fill(target, spec)
     end
   end
   ReleaseWriter.write_start(target, switching, start_samples, report, NOTE_START_FADE_MS)
+
+  -- The pitch envelopes of column 2, each in a copy of the set of the column 1 sample it starts with (same volume
+  -- AHDSR: crossfade or note start).
+  for number, data in ipairs(companions) do
+    local base = nil
+    for index = data.companion.first, 1, -1 do
+      local line = data.lines[index]
+      if line and line.instrument then
+        base = target.samples[line.instrument + 1]
+        break
+      end
+    end
+    DetuneWriter.write(target, target.samples[count + number], base, data.companion, spec.frames_per_second, report)
+  end
+  if #companions > 0 then
+    Util.log('%s: %d phrases play the pulse width as detuned sawtooths', spec.name, #companions)
+  end
   return variant_index
 end
 
