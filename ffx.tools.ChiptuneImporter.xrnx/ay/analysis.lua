@@ -8,9 +8,16 @@
 -- - A note starts when its channel starts sounding, when the level jumps up by at least NOTE_LEVEL_JUMP (a swell by one
 --   step per frame stays inside the note), when a tone or buzzer turns into noise (a drum on the bass channel, Saboteur
 --   2), when the envelope restarts on a channel in envelope mode (unless the player rewrites register 13 nearly every
---   frame, as Amaurote does), or when the pitch moves by a semitone or more to a pitch held STABLE_PITCH_FRAMES after
---   one held as long (legato bass notes at one level, Saboteur 2; arpeggios, vibrato and slides change faster). Noise
---   turning into a tone stays one note (a drum attack before the tone).
+--   frame, as Amaurote does), or on a legato change: the pitch stays within LEGATO_SPREAD for STABLE_PITCH_FRAMES
+--   before and after, and the two pitches lie at least LEGATO_STEP apart (legato bass notes at one level, Saboteur 2).
+--   Arpeggios change faster; vibrato and slides never hold a pitch (a vibrato around the middle between two semitones
+--   held each rounded semitone for 3 frames and started a note every 3 frames, Zynaps channel C; so did slow slides).
+--   Noise turning into a tone stays one note (a drum attack before the tone).
+-- - A rising level starts a note only at the beginning of the rise, and at the frame before it when the level fell into
+--   that frame and it already plays another sound or rounded pitch than the frame before: Zynaps attacks with levels 4,
+--   8, 12 at the new pitch after a note at 12, which split every note into the 4 at the end of the note before, a note
+--   of one frame at 8 and the rest. A decay before the next hit is no such frame (the drums of Saboteur 2 started a
+--   frame early in it, and the row grid came out wrong).
 -- - Notes that play the same frames (tone, noise or buzzer, the level course within LEVEL_TOLERANCE) and the same
 --   pitches are one instrument. Levels count against the note's own peak (unlike the TypeScript analysis): the writer
 --   puts every note's level into the pattern (`SidWriter`), so the same envelope at another level is the same
@@ -59,8 +66,12 @@ local BUZZER_MINIMUM_HZ = 30
 
 -- Level jump (amplitude steps) that starts a note (see the top of the file).
 local NOTE_LEVEL_JUMP = 2
--- Frames a pitch has to hold before and after a legato note change (see the top of the file).
+-- Frames a pitch has to hold before and after a legato note change (see the top of the file) ...
 local STABLE_PITCH_FRAMES = 3
+-- ... the most it may move meanwhile (semitones) ...
+local LEGATO_SPREAD = 0.5
+-- ... and the least the pitches before and after lie apart (semitones, averages of the frames).
+local LEGATO_STEP = 0.75
 -- Share of frames with an envelope restart above which a player just rewrites register 13 every frame.
 local ENVELOPE_REWRITE_SHARE = 0.9
 -- Two notes are one instrument when their levels below their own peaks differ by at most this ...
@@ -194,33 +205,30 @@ function AyAnalysis.channel_frame(frame, channel, clock)
 end
 
 ---The rounded pitch of a frame (nil when it has none).
----@param frames AyChannelFrame[]
----@param index integer
+---@param frame AyChannelFrame
 ---@return integer|nil
-local function rounded_midi_at(frames, index)
-  local frame = frames[index]
-  if not frame or not frame.sound or not frame.midi then
-    return nil
-  end
-  return round(frame.midi)
+local function rounded_pitch(frame)
+  return frame.midi and round(frame.midi) or nil
 end
 
----The same rounded pitch on `count` frames from `first` on.
+---The average pitch of `count` frames from `first` on when they all have a pitch within LEGATO_SPREAD, else nil.
 ---@param frames AyChannelFrame[]
 ---@param first integer
 ---@param count integer
----@return boolean
-local function holds_pitch(frames, first, count)
-  local pitch = rounded_midi_at(frames, first)
-  if not pitch then
-    return false
-  end
-  for index = first + 1, first + count - 1 do
-    if rounded_midi_at(frames, index) ~= pitch then
-      return false
+---@return number|nil
+local function held_pitch(frames, first, count)
+  local low, high, sum = math.huge, -math.huge, 0
+  for index = first, first + count - 1 do
+    local frame = frames[index]
+    if not frame or not frame.sound or not frame.midi then
+      return nil
     end
+    low, high, sum = math.min(low, frame.midi), math.max(high, frame.midi), sum + frame.midi
   end
-  return true
+  if high - low > LEGATO_SPREAD then
+    return nil
+  end
+  return sum / count
 end
 
 ---Notes of a channel (see the top of the file), each up to its last sounding frame (`sound_end`).
@@ -231,26 +239,40 @@ end
 ---@return AyNote[]
 local function notes_of_channel(frames, raw, voice, envelope_restarts_count)
   local starts = {}
+  local function add_start(index)
+    if starts[#starts] ~= index then
+      starts[#starts + 1] = index
+    end
+  end
   for index, frame in ipairs(frames) do
     if frame.sound then
       local previous = frames[index - 1]
-      local pitch = rounded_midi_at(frames, index)
-      local previous_pitch = rounded_midi_at(frames, index - 1)
-      local legato = pitch ~= nil
-        and previous_pitch ~= nil
-        and pitch ~= previous_pitch
-        and holds_pitch(frames, index, STABLE_PITCH_FRAMES)
-        and holds_pitch(frames, index - STABLE_PITCH_FRAMES, STABLE_PITCH_FRAMES)
+      local before = frames[index - 2]
+      local legato = false
+      if frame.midi and previous and previous.midi then
+        local held_after = held_pitch(frames, index, STABLE_PITCH_FRAMES)
+        local held_before = held_after and held_pitch(frames, index - STABLE_PITCH_FRAMES, STABLE_PITCH_FRAMES)
+        legato = held_before ~= nil and math.abs(held_after - held_before) >= LEGATO_STEP
+      end
       local envelope_mode = band(raw[index].registers[REGISTER_AMPLITUDE + voice - 1], AMPLITUDE_ENVELOPE) ~= 0
       if
         not previous
         or not previous.sound
-        or frame.level - previous.level >= NOTE_LEVEL_JUMP
         or (frame.sound == 'noise' and previous.sound ~= 'noise')
         or (envelope_restarts_count and envelope_mode and raw[index].envelope_restarted)
         or legato
       then
-        starts[#starts + 1] = index
+        add_start(index)
+      elseif frame.level - previous.level >= NOTE_LEVEL_JUMP then
+        -- A rise: only its beginning starts a note, at the frame before when the level fell into it (see the top).
+        local rising_before = before and before.sound and previous.level > before.level
+        if not rising_before then
+          local trough = before
+            and before.sound
+            and previous.level < before.level
+            and (previous.sound ~= before.sound or rounded_pitch(previous) ~= rounded_pitch(before))
+          add_start(trough and index - 1 or index)
+        end
       end
     end
   end
