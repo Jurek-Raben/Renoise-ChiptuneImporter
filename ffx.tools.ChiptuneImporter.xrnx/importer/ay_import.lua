@@ -205,6 +205,7 @@ function AyImport.dialog_info(song, file_name)
     song_bpm = SidGrid.tempo(grid),
     row_name = 'row',
     filter = false,
+    vibrato_option = true,
     subsongs = { count = #song.file.songs, start = start },
     row_grid = {
       grid = SidGrid.copy(grid),
@@ -360,14 +361,16 @@ function AyImport.build_song(song, file_name, options)
     report('phrase timing rounded (rows of fractional length)')
   end
 
-  local played = SidWriter.write_instruments(recording, plan, report, options, AY_SOURCE)
+  -- The vibrato detection follows the import option.
+  local source = setmetatable({ vibrato = options.pattern_vibrato ~= false }, { __index = AY_SOURCE })
+  local played = SidWriter.write_instruments(recording, plan, report, options, source)
   local count = 0
   for _ in ipairs(rns.instruments) do
     count = count + 1
   end
   song.instrument_count = count
 
-  local sequence, converter, lines_per_row = SidWriter.patterns(recording, played, grid, report, AY_SOURCE)
+  local sequence, converter, lines_per_row = SidWriter.patterns(recording, played, grid, report, source)
   local summary = PatternWriter.write(sequence, converter, plan, lines_per_row, plan.phrase_lpb / grid.rows_per_beat)
   summary.unsupported = unsupported
 

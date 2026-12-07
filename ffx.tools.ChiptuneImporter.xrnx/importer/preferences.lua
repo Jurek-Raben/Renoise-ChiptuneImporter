@@ -34,6 +34,8 @@ local document = renoise.Document.create('ChiptuneImporterPreferences') {
   crossfade_ms = Preferences.DEFAULT_CROSSFADE_MS,
   band_limit_roll_off = Preferences.DEFAULT_ROLL_OFF,
   fill_notes = true,
+  -- AY: vibratos as pattern vibrato 0Vxy (the phrase holds a steady pitch); off = vibratos stay in the phrase.
+  pattern_vibrato = true,
   -- Index into Tables.TUNINGS.
   tuning = Tables.DEFAULT_TUNING,
 }
@@ -66,6 +68,7 @@ end
 ---@field crossfade_ms integer 0..80 ms crossfade of phrase sample switches (0 = off)
 ---@field filter_resonance number 0..0.3, resonance of the Renoise filter path (share of the parameter range)
 ---@field fill_notes boolean free phrase and sample slots get playable notes around the notes the song uses
+---@field pattern_vibrato boolean AY: vibratos as pattern vibrato 0Vxy instead of in the phrase
 ---@field target_bpm number|nil song BPM of this import, nil = the song's own (depends on the song, so never saved)
 ---@field subsong integer|nil 1-based song of a file with several songs (C64 SID; never saved)
 ---@field render_seconds integer|nil C64 SID: how long the song is played and imported at most (never saved)
@@ -85,6 +88,7 @@ function Preferences.load()
     crossfade_ms = document.crossfade_ms.value,
     band_limit_roll_off = document.band_limit_roll_off.value,
     fill_notes = document.fill_notes.value,
+    pattern_vibrato = document.pattern_vibrato.value,
     tuning = document.tuning.value,
   }
 end
@@ -102,6 +106,7 @@ function Preferences.save(options)
   document.crossfade_ms.value = options.crossfade_ms
   document.band_limit_roll_off.value = options.band_limit_roll_off
   document.fill_notes.value = options.fill_notes
+  document.pattern_vibrato.value = options.pattern_vibrato
   document.tuning.value = options.tuning
   local ok, error_message = document:save_as(FILE_NAME)
   if not ok then
@@ -123,6 +128,7 @@ function Preferences.is_saved(options)
       and saved.crossfade_ms == options.crossfade_ms
       and math.abs(saved.band_limit_roll_off - options.band_limit_roll_off) < 0.005
       and saved.fill_notes == options.fill_notes
+      and saved.pattern_vibrato == options.pattern_vibrato
       and saved.tuning == options.tuning
 end
 

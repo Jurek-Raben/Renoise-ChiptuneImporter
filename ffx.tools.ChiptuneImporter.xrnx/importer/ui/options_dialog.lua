@@ -45,6 +45,9 @@ local TOOLTIPS = {
     .. 'filled with playable notes, from the middle of its used notes outwards. The song itself sounds the same. '
     .. 'Importing takes longer and the song gets bigger. Vibrato, note volume and hard cut stay in the patterns, so '
     .. 'keys played live do not have them.',
+  pattern_vibrato = 'Vibratos the import recognizes are played by the pattern (0Vxy on every line) and the phrase '
+    .. 'holds a steady pitch: fewer sample switches and more shared phrases. Off: vibratos stay in the phrase, exactly '
+    .. 'as recorded.',
   target_bpm = "Plays the song at another BPM. The pitch stays; the song and the instruments' modulation (pulse width, "
     .. 'filter, envelopes, vibrato) get faster or slower together. Starts with the BPM of the song and applies to '
     .. 'this import only.',
@@ -76,6 +79,7 @@ end
 ---@field row_grid table|nil SID: the found row grid { grid (SidRowGrid), maximum, tempo(grid), describe(grid),
 ---row_frames(grid), even(row_frames, offset, rows_per_beat, frame_rate), copy(grid), seconds, min_seconds,
 ---max_seconds (render length), analyze(subsong, done(grid)) } shown and corrected in the dialog
+---@field vibrato_option boolean|nil AY: shows the pattern vibrato option
 
 ---@param info OptionsDialogInfo
 ---@param on_import fun(options: AhxImportOptions)
@@ -162,6 +166,7 @@ function OptionsDialog.show(info, on_import, on_cancel)
       crossfade_ms = options.crossfade_ms,
       band_limit_roll_off = options.band_limit_roll_off,
       fill_notes = options.fill_notes,
+      pattern_vibrato = options.pattern_vibrato,
       tuning = options.tuning,
       target_bpm = target_bpm,
       subsong = subsong,
@@ -278,6 +283,23 @@ function OptionsDialog.show(info, on_import, on_cancel)
           end,
         },
         vb:text { id = 'render_length_text', text = ('%d s'):format(render_seconds), width = 40 },
+      }
+    )
+  end
+  if info.vibrato_option then
+    song_items[#song_items + 1] = Widgets.labeled(
+      vb,
+      'Vibrato',
+      vb:row {
+        vb:checkbox {
+          tooltip = TOOLTIPS.pattern_vibrato,
+          value = options.pattern_vibrato,
+          notifier = function(value)
+            options.pattern_vibrato = value
+            update_saved_mark()
+          end,
+        },
+        vb:text { text = 'as pattern vibrato (0Vxy)', style = 'disabled' },
       }
     )
   end

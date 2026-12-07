@@ -17,9 +17,9 @@
 -- start is a note with its phrase (0Zxx) on the line of its frame, the rest of the frame in the delay column. A note
 -- that falls silent before the next note of its voice ends there: its phrase stops one silent frame later with a
 -- note-off, and the pattern gets a note-off at the same time (so notes that differ only in the silence after them
--- share a phrase, and the pattern shows the note's length). For a source with `vibrato` (SID, AY), a vibrato of a note
--- that plays one sample from the vibrato on (`SidVibrato`) goes into the pattern as 0Vxy on every line (measured in
--- Renoise 3.5.4: x · 0.0807 cycles per line, y/8 semitone, a sine); the phrase holds the vibrato's center from its
+-- share a phrase, and the pattern shows the note's length). For a source with `vibrato` (AY, optional), a vibrato of a
+-- note that plays one sample from the vibrato on (`SidVibrato`) goes into the pattern as 0Vxy on every line (measured
+-- in Renoise 3.5.4: x · 0.0807 cycles per line, y/8 semitone, a sine); the phrase holds the vibrato's center from its
 -- first crossing on, so such notes can share a phrase transposed.
 
 local bit = require('bit')
@@ -340,7 +340,7 @@ local SID_SOURCE = {
     return ('SID %02d %s'):format(number, key:sub(1, 4))
   end,
   label = 'SID',
-  vibrato = true,
+  -- No vibrato detection for SID (by decision): vibratos stay in the phrase.
 }
 
 ---Fills a Renoise instrument with the samples and phrases of note recordings (one phrase each).
