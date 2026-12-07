@@ -9,7 +9,8 @@
 -- their own, and a volume without note changes the playing phrase and lasts across its sample switches). Changes of
 -- the master volume during a note become such volumes without note. So notes that sound alike at different levels share
 -- a phrase. Notes that play one sample throughout and the same frames at another pitch share a phrase with key
--- tracking "transpose" (the pattern note sets the pitch; measured exact in Renoise 3.5.4). Notes of an instrument with
+-- tracking "transpose" (the pattern note sets the pitch; measured exact in Renoise 3.5.4); all phrases use
+-- "transpose" relative to their trigger note, so they also play live from the keyboard. Notes of an instrument with
 -- the same frames share a phrase, and a note whose frames start another note's frames (volumes scaled alike) plays
 -- that note's phrase (the next note cuts it anyway). The patterns follow the song's
 -- row grid (`SidGrid`), at twice its resolution when that places more notes on lines or loses less: every note
@@ -408,10 +409,11 @@ local function build_instrument(target, name, number, entries, plan, report, opt
           return frame.pitch
         end
       )
-      if entry.transpose_up then
-        -- Notes at other pitches play this phrase transposed (`PhraseWriter`, band limit in `PhraseSet`).
-        data.transpose = { base_note = entry.trigger_note, up = entry.transpose_up }
-      end
+      -- Every phrase transposes relative to its trigger note: the pattern plays it at that note (no transposition),
+      -- notes at other pitches that share it play it transposed (`PhraseWriter`, band limit in `PhraseSet`), and the
+      -- instrument can be played live from the keyboard (Program mode; phrases that switch samples get slightly wrong
+      -- 0Sxx phases there, band-limited samples are made for the song's pitches).
+      data.transpose = { base_note = entry.trigger_note, up = entry.transpose_up or 0 }
       return data
     end,
     describe = source.describe,
