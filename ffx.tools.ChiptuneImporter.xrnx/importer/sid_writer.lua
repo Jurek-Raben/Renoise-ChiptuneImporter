@@ -653,7 +653,9 @@ local function build_patterns(recording, played, grid, source, factor)
     return line, math.floor((position - line) * 256)
   end
   local sequence = { segments = {}, loop_to = nil, truncated = false }
-  local count = math.max(1, math.ceil((line_of(recording.frame_count) + 1) / lines))
+  -- Up to the line of the last frame (0-based frame_count - 1; frame_count itself is one past the end and landed on
+  -- the first line of an extra pattern when the song ends exactly on a pattern, Amaurote).
+  local count = math.max(1, math.ceil((line_of(recording.frame_count - 1) + 1) / lines))
   if count > 1000 then
     count = 1000
     sequence.truncated = true

@@ -101,6 +101,27 @@ local function song_seconds(song, subsong)
   return DEFAULT_SECONDS
 end
 
+---The length the import records: the render length from the dialog, but the song's exact length in the file while
+---the dialog shows that length unchanged (rounded up to whole seconds there). The rounding played up to a second of
+---the song's repeat, which became an extra pattern with the first lines of the song (Saboteur 2: 7680 frames, 154 s =
+---7700 frames, 2 rows more than its 12 patterns).
+---@param song AySong
+---@param subsong integer 1-based
+---@param render_seconds integer|nil from the options dialog
+---@return number seconds
+local function record_seconds(song, subsong, render_seconds)
+  local default = song_seconds(song, subsong)
+  if render_seconds and render_seconds ~= default then
+    return render_seconds
+  end
+  local frames = song.file.songs[subsong].length_frames
+  local seconds = frames / AyRecorder.FRAME_RATE
+  if frames > 0 and seconds >= MIN_RENDER_SECONDS and seconds <= MAX_RENDER_SECONDS then
+    return seconds
+  end
+  return default
+end
+
 ---Plays a song and finds its notes and instruments.
 ---@param song AySong
 ---@param subsong integer 1-based
@@ -299,7 +320,7 @@ function AyImport.build_song(song, file_name, options)
     unsupported[name] = (unsupported[name] or 0) + 1
   end
 
-  local seconds = options.render_seconds or song_seconds(song, song.subsong)
+  local seconds = record_seconds(song, song.subsong, options.render_seconds)
   local recording = record(song, song.subsong, seconds, function(message)
     ProcessSlicer.step(message)
   end)
