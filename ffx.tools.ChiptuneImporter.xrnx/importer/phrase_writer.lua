@@ -77,15 +77,19 @@ local function insert_phrase(instrument, index, data, phrase_lpb, name)
 end
 
 ---Creates one keymapped phrase per triggered note, followed by unmapped variant phrases (9xx square offset and/or
----baked pitch slide) that the pattern selects with 0Zxx.
+---baked pitch slide) that the pattern selects with 0Zxx. With `program_mode` (SID/AY: no plain phrases, every note
+---selects its phrase with 0Zxx) the instrument plays phrases in "Program" mode instead of "Keymap".
 ---@param instrument renoise.Instrument
 ---@param phrases AhxPhraseData[] sorted by note
 ---@param variants { data: AhxPhraseData, variant: AhxNoteVariant }[]
 ---@param phrase_lpb integer
 ---@param name string
+---@param program_mode boolean?
 ---@return table<string, integer> phrase index by variant key
-function PhraseWriter.write(instrument, phrases, variants, phrase_lpb, name)
-  instrument.phrase_playback_mode = renoise.Instrument.PHRASES_PLAY_KEYMAP
+function PhraseWriter.write(instrument, phrases, variants, phrase_lpb, name, program_mode)
+  assert(not program_mode or #phrases == 0, 'program mode has no keymapped phrases')
+  instrument.phrase_playback_mode = program_mode and renoise.Instrument.PHRASES_PLAY_SELECTIVE
+    or renoise.Instrument.PHRASES_PLAY_KEYMAP
 
   for index, data in ipairs(phrases) do
     local phrase = insert_phrase(instrument, index, data, phrase_lpb, ('%s %s'):format(name, note_name(data.note)))
@@ -125,6 +129,13 @@ function PhraseWriter.write(instrument, phrases, variants, phrase_lpb, name)
     insert_phrase(instrument, index, data, phrase_lpb, ('%s %s'):format(name, label))
     variant_index[variant.key] = index
     ProcessSlicer.step(('%s: phrase %s'):format(name, label))
+  end
+
+  if program_mode and #instrument.phrases > 0 then
+    -- Phrase 01 is selected by default (a note without 0Zxx plays it).
+    -- ASSUMPTION: phrase_program (0 = off, 1..126 = phrase, 127 = keymap) is coupled with phrase_playback_mode, so it
+    -- is set last and must keep the mode on "Program".
+    instrument.phrase_program = 1
   end
   return variant_index
 end

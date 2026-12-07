@@ -321,6 +321,7 @@ end
 ---@field build_plain fun(note: integer, fine_steps: integer): AhxPhraseData
 ---@field build_variant fun(variant: AhxNoteVariant, fine_steps: integer): AhxPhraseData
 ---@field describe fun(state: PaulaState): string sample name
+---@field program_mode boolean? phrases in "Program" mode, all selected with 0Zxx (SID/AY: no keymapped phrases)
 
 ---Builds the phrases (coarsening the fine tune until the samples fit), fills up free slots, writes the samples, the
 ---phrases and the volume AHDSRs into an empty instrument.
@@ -450,7 +451,14 @@ function PaulaWriter.fill(target, spec)
     resolve(variant.data)
   end
 
-  local variant_index = PhraseWriter.write(target, phrases, variants, spec.plan.phrase_lpb, spec.name)
+  local variant_index = PhraseWriter.write(
+    target,
+    phrases,
+    variants,
+    spec.plan.phrase_lpb,
+    spec.name,
+    spec.program_mode
+  )
 
   ReleaseWriter.write(target, NO_HARD_CUT, spec.frames_per_second, crossfade_ms, report)
   local start_samples = {}

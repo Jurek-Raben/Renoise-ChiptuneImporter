@@ -386,6 +386,7 @@ local function build_instrument(target, name, number, entries, plan, report, opt
     state_set = state_set,
     usage = { notes = {}, variants = variants, square_offsets = {}, center_note = 48 },
     variant_count = #variants,
+    program_mode = true,
     plan = plan,
     frames_per_second = Timing.frames_per_second(plan),
     report = report,
