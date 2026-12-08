@@ -21,6 +21,8 @@
 -- note that plays one sample from the vibrato on (`SidVibrato`) goes into the pattern as 0Vxy on every line (measured
 -- in Renoise 3.5.4: x · 0.0807 cycles per line, y/8 semitone, a sine); the phrase holds the vibrato's center from its
 -- first crossing on, so such notes can share a phrase transposed.
+-- For a source with `slides` (AY, always), a pitch slide at the end of a note (`take_slide`) goes into the pattern
+-- as 0Uxx / 0Dxx (measured in Renoise 3.5.4: xx/16 semitone per line); the phrase holds the slide's first pitch.
 
 local bit = require('bit')
 
@@ -62,6 +64,18 @@ local PATTERN_VOLUME_MAXIMUM = 0x80
 -- (independent of the ticks per line), depth y/8 semitone, a sine; it needs 0V on every line.
 local VIBRATO_CYCLES_PER_LINE = 0.0807
 local VIBRATO_DEPTH_STEPS = 8
+-- Renoise's pattern slides 0Uxx / 0Dxx (measured in Renoise 3.5.4): xx/16 semitone per line (independent of the ticks
+-- per line, spread over them), the shift lasts across the phrase's note lines, glides and sample switches and ends
+-- with the next pattern note.
+local SLIDE_STEPS = 16
+local MAX_SLIDE_AMOUNT = 0xff
+-- A slide: the pitch moves in one direction by at least MIN_SLIDE semitones, in at least MIN_SLIDE_FRAMES frames, by at
+-- most MAX_SLIDE_STEP semitones per frame (larger jumps are arpeggios); frames may hold or turn back by
+-- SLIDE_TOLERANCE.
+local MIN_SLIDE = 0.5
+local MIN_SLIDE_FRAMES = 3
+local MAX_SLIDE_STEP = 2
+local SLIDE_TOLERANCE = 1 / 32
 
 ---Renoise pitch of an oscillator frequency: a cycle has SidWaves.CYCLE_LENGTH frames of the sample.
 ---@param frequency integer
@@ -238,6 +252,59 @@ local function take_vibrato(frames)
   }
 end
 
+---Finds a pitch slide at the end of a note: from where the note plays its last sample state on to its last sounding
+---frame, the pitch moves in one direction (see MIN_SLIDE and the other limits; holds are fine, e.g. a slide after a
+---held start). Gives those frames the slide's first pitch: the pattern plays the slide (0Uxx / 0Dxx, cleaner than the
+---phrase's glides, which step by whole semitones at the fine tune of the slide's first frame). An attack in another
+---sound before it is fine (the toms of Saboteur 2, channel B: one frame of noise, then a falling square).
+---@param frames table[]
+---@return table|nil slide { start, last (0-based frames of the note), shifts (semitones against the first pitch per
+---0-based frame from start to last) }
+local function take_slide(frames)
+  local last = nil
+  for index = #frames, 1, -1 do
+    if frames[index].state then
+      last = index
+      break
+    end
+  end
+  if not last then
+    return nil
+  end
+  local state = frames[last].state
+  local first = last
+  while first > 1 and frames[first - 1].state == state do
+    first = first - 1
+  end
+  local base = frames[first].pitch
+  local total = frames[last].pitch - base
+  if math.abs(total) < MIN_SLIDE then
+    return nil
+  end
+  local direction = total > 0 and 1 or -1
+  local moving = 0
+  for index = first + 1, last do
+    local step = (frames[index].pitch - frames[index - 1].pitch) * direction
+    if step < -SLIDE_TOLERANCE or step > MAX_SLIDE_STEP then
+      return nil
+    end
+    if step > SLIDE_TOLERANCE then
+      moving = moving + 1
+    end
+  end
+  if moving < MIN_SLIDE_FRAMES then
+    return nil
+  end
+  local shifts = {}
+  for index = first, last do
+    shifts[index - 1] = frames[index].pitch - base
+  end
+  for index = first, #frames do
+    frames[index].pitch = base
+  end
+  return { start = first - 1, last = last - 1, shifts = shifts }
+end
+
 ---A key of a note's frames (pitch to 1/100 semitone).
 ---@param frames table[]
 ---@return string
@@ -302,6 +369,7 @@ end
 ---@field instrument_name fun(recording: table, number: integer, key: string): string
 ---@field label string in the log
 ---@field vibrato boolean|nil vibratos of notes with one sample state become pattern vibrato (0Vxy)
+---@field slides boolean|nil pitch slides of notes with one sample state become pattern slides (0Uxx / 0Dxx)
 
 ---The C64 SID.
 ---@type NoteSource
@@ -426,9 +494,9 @@ end
 ---@param report fun(name: string)
 ---@param options AhxImportOptions
 ---@param source NoteSource|nil the chip (the C64 SID when nil)
----@return table<SidNote, table> what every note plays { instrument, phrase, note, level, silent_at }: the level
----(0..1, without the master volume) of the phrase's volume and the 0-based frame of the note where it falls silent for
----good (nil when it sounds to its end)
+---@return table<SidNote, table> what every note plays { instrument, phrase, note, level, silent_at, vibrato, slide }:
+---the level (0..1, without the master volume) of the phrase's volume and the 0-based frame of the note where it falls
+---silent for good (nil when it sounds to its end)
 function SidWriter.write_instruments(recording, plan, report, options, source)
   source = source or SID_SOURCE
   local rns = renoise.song()
@@ -451,7 +519,7 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
 
   local played = {}
   local number = 0
-  local note_count, phrase_count, transposed_count, vibrato_count = 0, 0, 0, 0
+  local note_count, phrase_count, transposed_count, vibrato_count, slide_count = 0, 0, 0, 0, 0
   for _, instrument_key in ipairs(order) do
     ProcessSlicer.step(('Instrument %d of %d'):format(number + 1, #order))
     -- Distinct note recordings (volumes normalized, silence at the end cut), longest first; notes with the same frames
@@ -464,6 +532,10 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
       if vibrato then
         vibrato_count = vibrato_count + 1
       end
+      local slide = not vibrato and source.slides and take_slide(frames) or nil
+      if slide then
+        slide_count = slide_count + 1
+      end
       local peak = normalize(frames)
       local silent_at = trim_silence(frames, note.length)
       local trigger_note = trigger_note_of(frames)
@@ -474,6 +546,7 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
         peak = peak,
         silent_at = silent_at,
         vibrato = vibrato,
+        slide = slide,
         trigger_note = trigger_note,
         relative = relative,
         low = low,
@@ -601,17 +674,19 @@ function SidWriter.write_instruments(recording, plan, report, options, source)
           level = entry.level,
           silent_at = entry.silent_at,
           vibrato = entry.vibrato,
+          slide = entry.slide,
         }
       end
     end
   end
   Util.log(
-    '%s: %d notes play %d phrases (%d of them transposed), %d notes with pattern vibrato',
+    '%s: %d notes play %d phrases (%d of them transposed), %d notes with pattern vibrato, %d with pattern slide',
     source.label,
     note_count,
     phrase_count,
     transposed_count,
-    vibrato_count
+    vibrato_count,
+    slide_count
   )
   return played
 end
@@ -637,7 +712,7 @@ end
 ---@return integer lines_per_row
 ---@return { dropped: integer, merged: integer, on_line: integer, clamped: integer } stats notes left out (closer than a
 ---pattern line), volume changes overwritten by a later one on the same line, notes exactly on a line (no delay),
----vibratos whose speed or depth exceeds F
+---vibratos whose speed or depth exceeds F, slide lines beyond FF
 local function build_patterns(recording, played, grid, source, factor)
   local lines_per_row, lines_per_step = SidGrid.lines(grid)
   lines_per_row = lines_per_row * factor
@@ -696,7 +771,8 @@ local function build_patterns(recording, played, grid, source, factor)
     return { number = '0V', amount = x * 16 + y }
   end
 
-  local uses_delay, uses_vibrato = false, false
+  -- uses_vibrato: the second effect column is used (pattern vibrato or slides).
+  local uses_delay, uses_vibrato, slide_clamped = false, false, 0
   local dropped, merged, on_line = 0, 0, 0
   for _, note in ipairs(recording.notes) do
     local target = played[note]
@@ -790,6 +866,53 @@ local function build_patterns(recording, played, grid, source, factor)
             end
           end
         end
+        -- A slide: 0Uxx / 0Dxx in the second effect column. Every line slides to the shift of the last frame that
+        -- starts in it (Renoise spreads the slide over the line's ticks, the first one included), the rounding carried
+        -- on. Not on the line of a delayed note (only the part after the note would arrive, measured; its share goes
+        -- to the next line); it ends at the line of the last sounding frame or at the next note or note-off of the
+        -- voice (a pattern note ends the shift anyway).
+        if target.slide then
+          local slide = target.slide
+          local last_frame = slide.last
+          if target.silent_at then
+            last_frame = math.min(last_frame, target.silent_at - 1)
+          end
+          local shifts, first_index, last_index = {}, nil, nil
+          for frame = slide.start, last_frame do
+            local slide_index = line_of(note.start - 1 + frame)
+            shifts[slide_index] = slide.shifts[frame]
+            first_index = first_index or slide_index
+            last_index = slide_index
+          end
+          local written, shift = 0, 0
+          for slide_index = math.max(0, first_index or 0), last_index or -1 do
+            shift = shifts[slide_index] or shift
+            local slide_cells, slide_line = cells_at(note.voice, slide_index)
+            if not slide_cells then
+              break
+            end
+            local existing = slide_cells[slide_line]
+            if existing and existing ~= cell and (existing.note or existing.note_off) then
+              break
+            end
+            if not (existing == cell and cell.delay) then
+              local amount = math.floor(shift * SLIDE_STEPS + 0.5) - written
+              if math.abs(amount) > MAX_SLIDE_AMOUNT then
+                slide_clamped = slide_clamped + 1
+                amount = amount > 0 and MAX_SLIDE_AMOUNT or -MAX_SLIDE_AMOUNT
+              end
+              if amount ~= 0 then
+                if existing == nil then
+                  existing = { effects = {} }
+                  slide_cells[slide_line] = existing
+                end
+                existing.effects[2] = { number = amount > 0 and '0U' or '0D', amount = math.abs(amount) }
+                written = written + amount
+                uses_vibrato = true
+              end
+            end
+          end
+        end
       end
     end
   end
@@ -812,7 +935,8 @@ local function build_patterns(recording, played, grid, source, factor)
           cell.note_off and 'off' or tostring(cell.note),
           tostring(cell.instrument),
           tostring(cell.effects[1] and cell.effects[1].amount),
-          tostring(cell.effects[2] and cell.effects[2].amount),
+          -- With the effect: 0U and 0D have the same amounts.
+          tostring(cell.effects[2] and cell.effects[2].number .. cell.effects[2].amount),
           cell.delay or 0,
           cell.volume or -1
         )
@@ -825,7 +949,7 @@ local function build_patterns(recording, played, grid, source, factor)
   return sequence,
     converter,
     lines_per_row,
-    { dropped = dropped, merged = merged, on_line = on_line, clamped = clamped }
+    { dropped = dropped, merged = merged, on_line = on_line, clamped = clamped, slide_clamped = slide_clamped }
 end
 
 ---Pattern data of the recording on the row grid: PATTERN_BARS bars per pattern from the grid offset on, a note with
@@ -868,6 +992,9 @@ function SidWriter.patterns(recording, played, grid, report, source)
   end
   for _ = 1, stats.clamped do
     report('vibrato speed or depth above F (clamped)')
+  end
+  for _ = 1, stats.slide_clamped do
+    report('pitch slide faster than FF/16 semitones per line (clamped)')
   end
   return sequence, converter, lines_per_row
 end

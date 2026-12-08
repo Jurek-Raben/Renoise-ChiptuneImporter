@@ -296,6 +296,7 @@ local AY_SOURCE = {
   end,
   label = 'AY',
   vibrato = true,
+  slides = true,
 }
 
 ---Builds the whole song. Runs inside the process slicer.
@@ -382,7 +383,7 @@ function AyImport.build_song(song, file_name, options)
     report('phrase timing rounded (rows of fractional length)')
   end
 
-  -- The vibrato detection follows the import option.
+  -- The vibrato detection follows the import option (slides always go into the pattern, `AY_SOURCE.slides`).
   local source = setmetatable({ vibrato = options.pattern_vibrato ~= false }, { __index = AY_SOURCE })
   local played = SidWriter.write_instruments(recording, plan, report, options, source)
   local count = 0
