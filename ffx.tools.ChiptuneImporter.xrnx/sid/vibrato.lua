@@ -8,8 +8,12 @@
 -- (Saboteur 2, channel A: 0, 0, -a, -2a, -a every 5 frames): the center is the middle of the swing, the held pitch has
 -- to lie within it. Octave flicks during the vibrato (Dark Fusion: every other frame an octave up) are folded out: the
 -- swing is measured against the nearest octave of the held pitch, scaled by 2^-octave (players add a period change, an
--- octave up that is twice as many semitones), and the octaves stay in the phrase. Arpeggios and vibratos that stop
--- before the end of the note are not taken; they stay in the phrase.
+-- octave up that is twice as many semitones), and the octaves stay in the phrase. A frame in another octave must swing
+-- within the swing of the held pitch's octave (OCTAVE_TOLERANCE): other intervals are no octave flicks (Amaurote,
+-- channel B: an arpeggio of a fifth, E / B every other frame, was folded into a 2-frame "vibrato" of 1.5 semitones and
+-- lost the arpeggio; its slow detune under the arpeggio stays in the phrase). A swing that turns on every frame
+-- (MIN_HALF_PERIOD) is an arpeggio or trill, not a vibrato. Arpeggios and vibratos that stop before the end of the note
+-- are not taken; they stay in the phrase.
 
 local SidVibrato = {}
 
@@ -27,6 +31,11 @@ local FIT_TOLERANCE = 0.4
 -- The first pitch may lie this far outside the swing (semitones, a fine tune step).
 local EDGE_TOLERANCE = 1 / 16
 local OCTAVE = 12
+-- How far (semitones, folded and scaled) a frame in another octave may lie outside the swing of the held pitch's octave
+-- (Amaurote, channel C: its octave flicks swing up to 0.3 further; channel B's fifths lie more than 1.1 outside).
+local OCTAVE_TOLERANCE = 0.5
+-- Shortest half period (frames) of a vibrato.
+local MIN_HALF_PERIOD = 1.5
 -- Fewest frames of a vibrato.
 local MIN_FRAMES = 6
 
@@ -76,6 +85,22 @@ local function swing_of(pitches)
   if depth < MIN_DEPTH or depth > MAX_DEPTH or low > EDGE_TOLERANCE or high < -EDGE_TOLERANCE then
     return nil
   end
+  -- Frames in another octave swing like the held pitch's octave, else the interval is no octave flick.
+  local base_low, base_high = math.huge, -math.huge
+  for index = start, count do
+    if octaves[index] == 0 then
+      base_low = math.min(base_low, offsets[index])
+      base_high = math.max(base_high, offsets[index])
+    end
+  end
+  for index = start, count do
+    if
+      octaves[index] ~= 0
+      and (offsets[index] < base_low - OCTAVE_TOLERANCE or offsets[index] > base_high + OCTAVE_TOLERANCE)
+    then
+      return nil
+    end
+  end
 
   -- Crossings of the center (between the last frame on one side and the first on the other), from the first pitch on.
   local crossings, first_direction = {}, nil
@@ -102,6 +127,9 @@ local function swing_of(pitches)
     if math.abs(period - 2 * half) > math.max(1, PERIOD_TOLERANCE * 2 * half) then
       return nil
     end
+  end
+  if half < MIN_HALF_PERIOD then
+    return nil
   end
   -- The swing lasts to the end of the note.
   if count - crossings[#crossings] > 2 * half + 1 then
